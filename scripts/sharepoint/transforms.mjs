@@ -196,9 +196,29 @@ function weekdayBrt(year, month, day) {
   return { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[label] ?? 0
 }
 
+/** Dia útil = segunda a sexta fora de sp_feriados (dia civil 'YYYY-MM-DD'). */
+function isDiaUtilIso(iso, feriados) {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dow = weekdayBrt(y, m, d)
+  return dow >= 1 && dow <= 5 && !feriados.has(iso)
+}
+
+/** Primeiro dia útil depois de `iso` (janela de 15 dias). */
+function proximoDiaUtilIso(iso, feriados) {
+  const [y, m, d] = iso.split('-').map(Number)
+  const noon = dateFromCivilBrt(y, m, d, 12, 0, 0)
+  for (let i = 1; i <= 15; i++) {
+    const candidato = toIsoDateBrt(new Date(noon.getTime() + i * 86_400_000))
+    if (candidato && isDiaUtilIso(candidato, feriados)) return candidato
+  }
+  return null
+}
+
 /**
  * Flag "Vistado em D+1": vistado até 12h do próximo dia útil após a disponibilização
  * (considera sábados, domingos e feriados). Retorna 'Sim' | 'Não' | null (não vistado).
+ * Disponibilizada em dia não útil (ex.: feriado de 20/11/2026): a contagem começa no
+ * próximo dia útil, e o prazo é 12h do dia útil seguinte a ele (20/11 → 24/11 12h).
  * Sempre interpreta dias/horas em America/Sao_Paulo (sync no GitHub Actions roda em UTC).
  * @param {Date|null} disponibilizado  timestamp de disponibilização para vistagem
  * @param {Date|null} vistadoEm        timestamp da vistagem
@@ -207,24 +227,14 @@ function weekdayBrt(year, month, day) {
 export function computeVistadoD1(disponibilizado, vistadoEm, feriados) {
   if (!vistadoEm || !disponibilizado) return null
 
-  const baseIso = toIsoDateBrt(disponibilizado)
+  const disponibilizadoIso = toIsoDateBrt(disponibilizado)
+  if (!disponibilizadoIso) return null
+  const baseIso = isDiaUtilIso(disponibilizadoIso, feriados)
+    ? disponibilizadoIso
+    : proximoDiaUtilIso(disponibilizadoIso, feriados)
   if (!baseIso) return null
-  const [by, bm, bd] = baseIso.split('-').map(Number)
-  const baseNoon = dateFromCivilBrt(by, bm, bd, 12, 0, 0)
 
-  let proximoIso = null
-  for (let i = 1; i <= 15; i++) {
-    const testInstant = new Date(baseNoon.getTime() + i * 86_400_000)
-    const iso = toIsoDateBrt(testInstant)
-    if (!iso) continue
-    const [y, m, d] = iso.split('-').map(Number)
-    const dow = weekdayBrt(y, m, d)
-    if (dow >= 1 && dow <= 5 && !feriados.has(iso)) {
-      proximoIso = iso
-      break
-    }
-  }
-
+  const proximoIso = proximoDiaUtilIso(baseIso, feriados)
   if (!proximoIso) return null
   const [py, pm, pd] = proximoIso.split('-').map(Number)
   const limite = dateFromCivilBrt(py, pm, pd, VISTADO_D1_LIMITE_HORA_BRT, 0, 0)

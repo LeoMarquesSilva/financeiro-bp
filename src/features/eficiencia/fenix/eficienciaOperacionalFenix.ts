@@ -182,6 +182,7 @@ const DETALHE_RACIONAL_OPS =
 const VISTAGEM_REGRAS_COMUNS = [
   'Conta cada publicação pela data em que foi disponibilizada para vistagem. Só entram publicações já vistadas (com "Vistado por" e data da vistagem preenchidos).',
   'No prazo (D+1): vistada até 12h do próximo dia útil depois da disponibilização, no horário de Brasília. Sábados, domingos e feriados não contam como dia útil.',
+  'Publicação disponibilizada em sábado, domingo ou feriado conta a partir do próximo dia útil (ex.: disponibilizada no feriado de 20/11/2026 → prazo até 12h de 24/11).',
   'Área = escritório responsável da publicação, pelo De-Para do painel (Cível | Insolvência e Insolvência viram Reestruturação; Special Situations vira Distressed Deals).',
   'Publicação marcada como excludente pela controladoria sai da conta (não é no prazo nem fora): continua no racional com o motivo, mas não entra na %.',
 ] as const
