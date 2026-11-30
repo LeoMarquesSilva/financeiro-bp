@@ -43,6 +43,21 @@ function vencimentoIso(raw: string | null | undefined): string | null {
   return iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null
 }
 
+/** Primeiro ano com volume real de contas a receber (2023 e 2024 só têm resíduos do VIOS). */
+export const RELATORIO_GERENCIAL_PRIMEIRO_ANO = 2025
+
+/**
+ * Anos do filtro do relatório: de 2025 até o ano seguinte ao atual (que já tem previsto),
+ * sempre incluindo `anoPadrao`. Ordem crescente, como os meses.
+ */
+export function anosRelatorioGerencial(anoPadrao: number, ref = new Date()): number[] {
+  const primeiro = Math.min(RELATORIO_GERENCIAL_PRIMEIRO_ANO, anoPadrao)
+  const ultimo = Math.max(ref.getFullYear() + 1, anoPadrao)
+  const anos: number[] = []
+  for (let a = primeiro; a <= ultimo; a++) anos.push(a)
+  return anos
+}
+
 export function periodoRelatorioGerencial(meses: number[]): string {
   const sorted = [...new Set(meses)].filter((m) => m >= 1 && m <= 12).sort((a, b) => a - b)
   if (sorted.length === 0) return ''

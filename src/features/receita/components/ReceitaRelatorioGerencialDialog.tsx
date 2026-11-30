@@ -17,6 +17,7 @@ import {
   RECEITA_DEPARTAMENTO_CORES,
   RECEITA_DEPARTAMENTO_LABELS,
   mesMaxDisponivelInadimplencia,
+  mesNome,
 } from '../constants'
 import type { ReceitaDepartamentoCoresConfig } from '../types/receita.types'
 import {
@@ -24,6 +25,7 @@ import {
   resolveDepartamentoAreaColor,
 } from '../utils/departamentoAreaCores'
 import {
+  anosRelatorioGerencial,
   carregarRelatorioGerencialGrupos,
   periodoRelatorioGerencial,
 } from '../utils/receitaRelatorioGerencial'
@@ -44,8 +46,11 @@ export function ReceitaRelatorioGerencialDialog({
   areaKeyInicial = null,
   departamentoCores,
 }: Props) {
-  const mesPadrao = mesMaxDisponivelInadimplencia(ano) || 1
-  const [meses, setMeses] = useState<number[]>([mesPadrao])
+  const [anoSel, setAnoSel] = useState(ano)
+  const anosDisponiveis = useMemo(() => anosRelatorioGerencial(ano), [ano])
+  const anoCorrente = new Date().getFullYear()
+  const mesPadrao = mesMaxDisponivelInadimplencia(anoSel) || 1
+  const [meses, setMeses] = useState<number[]>([mesMaxDisponivelInadimplencia(ano) || 1])
   const [areaKey, setAreaKey] = useState<string | null>(areaKeyInicial)
   const [gerando, setGerando] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
@@ -73,6 +78,7 @@ export function ReceitaRelatorioGerencialDialog({
 
   useEffect(() => {
     if (!open) return
+    setAnoSel(ano)
     setMeses([mesMaxDisponivelInadimplencia(ano) || 1])
     setAreaKey(areaKeyInicial)
     setErro(null)
@@ -102,9 +108,9 @@ export function ReceitaRelatorioGerencialDialog({
     setGerando(true)
     setErro(null)
     try {
-      const linhas = await carregarRelatorioGerencialGrupos(ano, meses, areaKey)
+      const linhas = await carregarRelatorioGerencialGrupos(anoSel, meses, areaKey)
       await exportRelatorioGerencialExcel(linhas, {
-        ano,
+        ano: anoSel,
         periodoLabel: periodoRelatorioGerencial(meses),
         areaLabel,
         departamentoCores,
@@ -130,13 +136,39 @@ export function ReceitaRelatorioGerencialDialog({
             Relatório gerencial
           </DialogTitle>
           <DialogDescription>
-            Selecione um ou mais meses e a área. A planilha traz o previsto faturado no período,
+            Selecione o ano, um ou mais meses e a área. A planilha traz o previsto faturado no período,
             o recebido no caixa do período (igual ao Recebido da Gestão à vista) e o valor por área.
             Meses futuros entram mesmo sem caixa — nesses casos vem só o previsto.
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 px-6 py-4">
+          <div className="space-y-2">
+            <Label>Ano</Label>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ano">
+              {anosDisponiveis.map((valor) => {
+                const ativo = anoSel === valor
+                return (
+                  <button
+                    key={valor}
+                    type="button"
+                    aria-pressed={ativo}
+                    disabled={gerando}
+                    onClick={() => setAnoSel(valor)}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-xs font-semibold tabular-nums tracking-wide transition-colors',
+                      ativo
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900',
+                    )}
+                  >
+                    {valor}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <Label>Meses</Label>
@@ -148,7 +180,11 @@ export function ReceitaRelatorioGerencialDialog({
                 }
                 className="text-[11px] font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40"
               >
-                {todosMarcados ? 'Só o mês atual' : 'Todos os meses'}
+                {todosMarcados
+                  ? anoSel === anoCorrente
+                    ? 'Só o mês atual'
+                    : `Só ${mesNome(mesPadrao).toLowerCase()}`
+                  : 'Todos os meses'}
               </button>
             </div>
             <div className="flex flex-wrap gap-1.5" role="group" aria-label="Meses">
