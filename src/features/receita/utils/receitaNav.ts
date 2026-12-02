@@ -5,6 +5,7 @@ export const RECEITA_SECTION_IDS = {
   comparativo: 'receita-comparativo-mensal',
   detalhamento: 'receita-detalhamento-por-mes',
   acumulado: 'receita-valores-acumulados',
+  dinheiroNovo: 'receita-dinheiro-novo',
   custos: 'receita-custos-resultado',
 } as const
 

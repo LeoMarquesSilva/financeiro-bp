@@ -4,6 +4,8 @@ import { mesAbrev } from '../constants'
 import { aplicarMetaRebalanceada } from '../utils/receitaMes'
 import type {
   ReceitaDashboardData,
+  ReceitaDinheiroNovoItemRow,
+  ReceitaDinheiroNovoRow,
   ReceitaMetasConfig,
   ReceitaMesRow,
   ReceitaRecebidoDepartamentoRow,
@@ -172,6 +174,51 @@ export const receitaService = {
         total: Number(row.total) || 0,
       }),
     )
+  },
+
+  /** Dinheiro novo: faturado e recebido por grupo × plano × mês dos clientes novos no ano. */
+  async fetchDinheiroNovo(ano: number): Promise<ReceitaDinheiroNovoRow[]> {
+    const { data, error } = await supabase.rpc(
+      'receita_dinheiro_novo' as never,
+      { p_ano: ano } as never,
+    )
+    if (error) throw error
+    return ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+      grupo: String(row.grupo ?? 'Sem cliente'),
+      plano_contas: String(row.plano_contas ?? ''),
+      departamento: String(row.departamento ?? 'Sem departamento'),
+      mes: Number(row.mes) || 0,
+      faturado: Number(row.faturado) || 0,
+      recebido: Number(row.recebido) || 0,
+    }))
+  },
+
+  /** Dinheiro novo: títulos do mês dos clientes novos, na base faturado ou recebido. */
+  async fetchDinheiroNovoItens(
+    ano: number,
+    mes: number,
+    base: 'faturado' | 'recebido',
+  ): Promise<ReceitaDinheiroNovoItemRow[]> {
+    const { data, error } = await supabase.rpc(
+      'receita_dinheiro_novo_itens' as never,
+      { p_ano: ano, p_mes: mes, p_base: base } as never,
+    )
+    if (error) throw error
+    const texto = (v: unknown) => (v != null && v !== '' ? String(v) : null)
+    return ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+      grupo: String(row.grupo ?? 'Sem cliente'),
+      cliente: texto(row.cliente),
+      ci_titulo: Number(row.ci_titulo) || 0,
+      ci_item: Number(row.ci_item) || 0,
+      nro_titulo: texto(row.nro_titulo),
+      descricao: texto(row.descricao),
+      plano_contas: String(row.plano_contas ?? ''),
+      departamento: String(row.departamento ?? 'Sem departamento'),
+      data_vencimento: texto(row.data_vencimento),
+      data_pagamento: texto(row.data_pagamento),
+      situacao_titulo: texto(row.situacao_titulo),
+      valor: Number(row.valor) || 0,
+    }))
   },
 
   /** Previsto mensal por área (departamento) — usado no gráfico de linha por área da Receita. */

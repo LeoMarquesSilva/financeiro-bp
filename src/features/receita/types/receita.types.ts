@@ -90,6 +90,36 @@ export type ReceitaAcumuladoChartPoint = {
   [areaDataKey: string]: number | string | null
 }
 
+/** Linha de `receita_dinheiro_novo`: grupo × plano × mês dos clientes novos no ano. */
+export type ReceitaDinheiroNovoRow = {
+  grupo: string
+  plano_contas: string
+  /** Área (departamento) do título. */
+  departamento: string
+  mes: number
+  /** Valor dos títulos com vencimento no mês (base do Previsto). */
+  faturado: number
+  /** Recebido líquido com pagamento no mês (base do Recebido). */
+  recebido: number
+}
+
+/** Título do mês de um cliente novo (`receita_dinheiro_novo_itens`). */
+export type ReceitaDinheiroNovoItemRow = {
+  grupo: string
+  cliente: string | null
+  ci_titulo: number
+  ci_item: number
+  nro_titulo: string | null
+  descricao: string | null
+  plano_contas: string
+  departamento: string
+  data_vencimento: string | null
+  data_pagamento: string | null
+  situacao_titulo: string | null
+  /** Faturado (valor do item) ou recebido líquido, conforme a base pedida. */
+  valor: number
+}
+
 export type ReceitaRecebidoPlanoRow = {
   plano_contas: string
   quantidade: number
