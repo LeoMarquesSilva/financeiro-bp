@@ -30,6 +30,7 @@ type PrevistoItemGrupo = {
   valor_item: number
   data_vencimento?: string | null
   data_pagamento?: string | null
+  anoFonte: number
   mesFonte: number
 }
 
@@ -65,10 +66,21 @@ export function periodoRelatorioGerencial(meses: number[]): string {
   return sorted.map((m) => mesAbrev(m)).join(', ')
 }
 
-function mesDoVencimento(iso: string | null, fallbackMes: number): number {
-  if (!iso) return fallbackMes
+/** Anos marcados, em ordem crescente e sem repetição. */
+function anosOrdenadosRelatorioGerencial(anos: number[]): number[] {
+  return [...new Set(anos)].filter((a) => Number.isInteger(a) && a > 0).sort((a, b) => a - b)
+}
+
+function anoMesDoVencimento(
+  iso: string | null,
+  fallbackAno: number,
+  fallbackMes: number,
+): { ano: number; mes: number } {
+  if (!iso) return { ano: fallbackAno, mes: fallbackMes }
+  const a = Number(iso.slice(0, 4))
   const m = Number(iso.slice(5, 7))
-  return m >= 1 && m <= 12 ? m : fallbackMes
+  if (!(a > 0) || !(m >= 1 && m <= 12)) return { ano: fallbackAno, mes: fallbackMes }
+  return { ano: a, mes: m }
 }
 
 function areaKeyForRelatorioGerencial(departamento: string | null | undefined): string {
@@ -137,7 +149,6 @@ export function montarLinhasRelatorioGerencial(
   previsto: PrevistoItemGrupo[],
   recebidoCaixa: ReceitaRecebidoClassificacaoItemRow[],
   clienteGrupoMap: Map<string, string>,
-  ano: number,
 ): RelatorioGerencialLinha[] {
   const map = new Map<string, RelatorioGerencialLinha>()
   const caixaPorCi = new Map<number, ReceitaRecebidoClassificacaoItemRow[]>()
@@ -166,8 +177,12 @@ export function montarLinhasRelatorioGerencial(
       caixaLista?.[0]?.data_pagamento ?? item.data_pagamento,
     )
     const pagoAlgumaVez = Boolean(vencimentoIso(item.data_pagamento))
-    const mesItem = mesDoVencimento(data_vencimento, item.mesFonte)
-    const corte = refDateCorteInadMes(ano, mesItem)
+    const { ano: anoItem, mes: mesItem } = anoMesDoVencimento(
+      data_vencimento,
+      item.anoFonte,
+      item.mesFonte,
+    )
+    const corte = refDateCorteInadMes(anoItem, mesItem)
     const inadimplencia =
       !pagoAlgumaVez && itemVencimentoVencidoAteCorte(item.data_vencimento, corte)
         ? valor
@@ -219,31 +234,43 @@ export function montarLinhasRelatorioGerencial(
   })
 }
 
-/** `areaKey` nulo = todas as áreas. `meses` = meses do ano a incluir. */
+/**
+ * `areaKey` nulo = todas as áreas. Os `meses` valem para cada um dos `anos`
+ * (ex.: 2025 e 2026 com nov → nov/2025 e nov/2026).
+ */
 export async function carregarRelatorioGerencialGrupos(
-  ano: number,
+  anos: number[],
   meses: number[],
   areaKey: string | null,
 ): Promise<RelatorioGerencialLinha[]> {
+  const anosOk = anosOrdenadosRelatorioGerencial(anos)
   const mesesOk = [...new Set(meses)].filter((m) => m >= 1 && m <= 12).sort((a, b) => a - b)
-  if (mesesOk.length === 0) return []
+  if (anosOk.length === 0 || mesesOk.length === 0) return []
 
-  const [listasPrevisto, listasRecebido, empresas] = await Promise.all([
-    Promise.all(mesesOk.map((m) => receitaService.fetchPrevistoMesItens(ano, m))),
-    Promise.all(mesesOk.map((m) => receitaService.fetchRecebidoClassificacaoMes(ano, m))),
+  /** Um ano por vez (meses em paralelo, como antes) para não disparar dezenas de RPCs juntas. */
+  const carregarPeriodos = async () => {
+    const previsto: PrevistoItemGrupo[] = []
+    const recebido: ReceitaRecebidoClassificacaoItemRow[] = []
+    for (const ano of anosOk) {
+      const [listasPrevisto, listasRecebido] = await Promise.all([
+        Promise.all(mesesOk.map((m) => receitaService.fetchPrevistoMesItens(ano, m))),
+        Promise.all(mesesOk.map((m) => receitaService.fetchRecebidoClassificacaoMes(ano, m))),
+      ])
+      listasPrevisto.forEach((lista, i) => {
+        for (const item of lista) previsto.push({ ...item, anoFonte: ano, mesFonte: mesesOk[i] })
+      })
+      for (const lista of listasRecebido) recebido.push(...lista)
+    }
+    return { previsto, recebido }
+  }
+
+  const [periodos, empresas] = await Promise.all([
+    carregarPeriodos(),
     receitaService.fetchEmpresasNomeGrupo(),
   ])
-  const previsto = filtrarPorArea(
-    listasPrevisto.flatMap((lista, i) =>
-      lista.map((item) => ({ ...item, mesFonte: mesesOk[i] })),
-    ),
-    areaKey,
-  )
-  const recebidoCaixa = filtrarPorArea(listasRecebido.flat(), areaKey)
   return montarLinhasRelatorioGerencial(
-    previsto,
-    recebidoCaixa,
+    filtrarPorArea(periodos.previsto, areaKey),
+    filtrarPorArea(periodos.recebido, areaKey),
     buildClienteGrupoMap(empresas),
-    ano,
   )
 }

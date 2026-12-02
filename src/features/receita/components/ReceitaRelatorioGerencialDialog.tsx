@@ -46,10 +46,13 @@ export function ReceitaRelatorioGerencialDialog({
   areaKeyInicial = null,
   departamentoCores,
 }: Props) {
-  const [anoSel, setAnoSel] = useState(ano)
+  const [anos, setAnos] = useState<number[]>([ano])
   const anosDisponiveis = useMemo(() => anosRelatorioGerencial(ano), [ano])
   const anoCorrente = new Date().getFullYear()
-  const mesPadrao = mesMaxDisponivelInadimplencia(anoSel) || 1
+  /** Ano que define o "mês atual" do atalho: o corrente, se marcado; senão o mais recente marcado. */
+  const anoReferencia = anos.includes(anoCorrente) ? anoCorrente : (anos[anos.length - 1] ?? ano)
+  const mesPadrao = mesMaxDisponivelInadimplencia(anoReferencia) || 1
+  const todosAnosMarcados = anosDisponiveis.every((a) => anos.includes(a))
   const [meses, setMeses] = useState<number[]>([mesMaxDisponivelInadimplencia(ano) || 1])
   const [areaKey, setAreaKey] = useState<string | null>(areaKeyInicial)
   const [gerando, setGerando] = useState(false)
@@ -78,7 +81,7 @@ export function ReceitaRelatorioGerencialDialog({
 
   useEffect(() => {
     if (!open) return
-    setAnoSel(ano)
+    setAnos([ano])
     setMeses([mesMaxDisponivelInadimplencia(ano) || 1])
     setAreaKey(areaKeyInicial)
     setErro(null)
@@ -89,6 +92,16 @@ export function ReceitaRelatorioGerencialDialog({
     areaKey == null
       ? 'Todas as áreas'
       : (areaSlices.find((a) => a.key === areaKey)?.label ?? areaKey)
+
+  const toggleAno = (valor: number) => {
+    setAnos((prev) => {
+      if (prev.includes(valor)) {
+        if (prev.length <= 1) return prev
+        return prev.filter((a) => a !== valor)
+      }
+      return [...prev, valor].sort((a, b) => a - b)
+    })
+  }
 
   const toggleMes = (valor: number) => {
     setMeses((prev) => {
@@ -108,9 +121,9 @@ export function ReceitaRelatorioGerencialDialog({
     setGerando(true)
     setErro(null)
     try {
-      const linhas = await carregarRelatorioGerencialGrupos(anoSel, meses, areaKey)
+      const linhas = await carregarRelatorioGerencialGrupos(anos, meses, areaKey)
       await exportRelatorioGerencialExcel(linhas, {
-        ano: anoSel,
+        anos,
         periodoLabel: periodoRelatorioGerencial(meses),
         areaLabel,
         departamentoCores,
@@ -136,7 +149,8 @@ export function ReceitaRelatorioGerencialDialog({
             Relatório gerencial
           </DialogTitle>
           <DialogDescription>
-            Selecione o ano, um ou mais meses e a área. A planilha traz o previsto faturado no período,
+            Selecione um ou mais anos, um ou mais meses e a área (os meses valem para cada ano
+            marcado). A planilha traz o previsto faturado no período,
             o recebido no caixa do período (igual ao Recebido da Gestão à vista) e o valor por área.
             Meses futuros entram mesmo sem caixa — nesses casos vem só o previsto.
           </DialogDescription>
@@ -144,17 +158,27 @@ export function ReceitaRelatorioGerencialDialog({
 
         <div className="flex flex-col gap-4 px-6 py-4">
           <div className="space-y-2">
-            <Label>Ano</Label>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Ano">
+            <div className="flex items-center justify-between gap-2">
+              <Label>Anos</Label>
+              <button
+                type="button"
+                disabled={gerando || anosDisponiveis.length <= 1}
+                onClick={() => setAnos(todosAnosMarcados ? [ano] : [...anosDisponiveis])}
+                className="text-[11px] font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40"
+              >
+                {todosAnosMarcados ? `Só ${ano}` : 'Todos os anos'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Anos">
               {anosDisponiveis.map((valor) => {
-                const ativo = anoSel === valor
+                const ativo = anos.includes(valor)
                 return (
                   <button
                     key={valor}
                     type="button"
                     aria-pressed={ativo}
                     disabled={gerando}
-                    onClick={() => setAnoSel(valor)}
+                    onClick={() => toggleAno(valor)}
                     className={cn(
                       'rounded-md px-2.5 py-1 text-xs font-semibold tabular-nums tracking-wide transition-colors',
                       ativo
@@ -181,7 +205,7 @@ export function ReceitaRelatorioGerencialDialog({
                 className="text-[11px] font-medium text-slate-500 hover:text-slate-800 disabled:opacity-40"
               >
                 {todosMarcados
-                  ? anoSel === anoCorrente
+                  ? anoReferencia === anoCorrente
                     ? 'Só o mês atual'
                     : `Só ${mesNome(mesPadrao).toLowerCase()}`
                   : 'Todos os meses'}

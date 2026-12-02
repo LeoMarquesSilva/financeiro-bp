@@ -37,7 +37,8 @@ export function vencimentoParaExcel(iso: string | null): Date | string {
 }
 
 export type RelatorioGerencialMeta = {
-  ano: number
+  /** Anos marcados no filtro; os meses de `periodoLabel` valem para cada um. */
+  anos: number[]
   periodoLabel: string
   areaLabel?: string
   geradoEm?: Date
@@ -168,7 +169,16 @@ export async function exportRelatorioGerencialExcel(
     hour: '2-digit',
     minute: '2-digit',
   })
-  const periodo = `${meta.periodoLabel.toUpperCase()}/${meta.ano}`
+  const anos = [...new Set(meta.anos)].sort((a, b) => a - b)
+  const anosLabel =
+    anos.length <= 1
+      ? String(anos[0] ?? '')
+      : `${anos.slice(0, -1).join(', ')} E ${anos[anos.length - 1]}`
+  // Um ano: "NOVEMBRO/2026" (como antes). Vários: "NOVEMBRO · 2025 E 2026".
+  const periodo =
+    anos.length <= 1
+      ? `${meta.periodoLabel.toUpperCase()}/${anosLabel}`
+      : `${meta.periodoLabel.toUpperCase()} · ${anosLabel}`
   const areaLabel = meta.areaLabel?.trim() || 'Todas as áreas'
 
   const wb = new ExcelJS.Workbook()
@@ -361,5 +371,8 @@ export async function exportRelatorioGerencialExcel(
 
   const safeLabel = meta.periodoLabel.replace(/[^\w-]+/g, '_')
   const safeArea = areaLabel.replace(/[^\w-]+/g, '_').toLowerCase()
-  await downloadWorkbook(wb, `relatorio-gerencial-${meta.ano}-${safeLabel}-${safeArea}.xlsx`)
+  await downloadWorkbook(
+    wb,
+    `relatorio-gerencial-${anos.join('-')}-${safeLabel}-${safeArea}.xlsx`,
+  )
 }
