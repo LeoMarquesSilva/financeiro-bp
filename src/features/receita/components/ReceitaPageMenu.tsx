@@ -3,6 +3,7 @@ import {
   ChartColumnIncreasing,
   Crosshair,
   FileSpreadsheet,
+  HandCoins,
   LayoutDashboard,
   PieChart,
   Scale,
@@ -39,6 +40,7 @@ const SECTION_ITEMS: SectionItem[] = [
     label: 'Valores acumulados',
     icon: ChartColumnIncreasing,
   },
+  { kind: 'section', id: RECEITA_SECTION_IDS.dinheiroNovo, label: 'Dinheiro novo', icon: HandCoins },
   { kind: 'section', id: RECEITA_SECTION_IDS.custos, label: 'Custos e resultado', icon: Scale },
 ]
 

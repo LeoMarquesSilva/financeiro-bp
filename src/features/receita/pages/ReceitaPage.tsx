@@ -10,6 +10,7 @@ import { ReceitaRelatorioGerencialDialog } from '../components/ReceitaRelatorioG
 import { ReceitaComparativoChart } from '../components/ReceitaComparativoChart'
 import { ReceitaComparativoColunasChart } from '../components/ReceitaComparativoColunasChart'
 import { ReceitaAcumuladoChart } from '../components/ReceitaAcumuladoChart'
+import { ReceitaDinheiroNovoChart } from '../components/ReceitaDinheiroNovoChart'
 import { ReceitaKpis } from '../components/ReceitaKpis'
 import { ReceitaGestaoAVistaSection } from '../components/ReceitaGestaoAVistaSection'
 import { ReceitaInadimplenciaSection } from '../components/ReceitaInadimplenciaSection'
@@ -181,6 +182,9 @@ export function ReceitaPage() {
               ano={data.ano}
               departamentoCores={coresParaGrafico}
             />
+          </div>
+          <div id={RECEITA_SECTION_IDS.dinheiroNovo} className="scroll-mt-36">
+            <ReceitaDinheiroNovoChart ano={data.ano} departamentoCores={coresParaGrafico} />
           </div>
         </>
       )}
