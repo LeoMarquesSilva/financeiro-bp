@@ -89,6 +89,7 @@ import { parseEdgeFunctionError } from '@/features/cobranca/utils/phone'
 import {
   agregarGestaoPdiMensal,
   avaliarGestaoPdi,
+  gestaoPdiConcluido,
   progressoMesAnteriorElegiveis,
 } from '../utils/gestaoPdiCalc'
 import {
@@ -1573,7 +1574,11 @@ export const eficienciaService = {
       progresso_anterior: d.progresso_anterior,
       evidencias_execucao: d.evidencias_execucao,
       one_a_one: d.one_a_one,
-      mudou_progresso: d.mudou_progresso ? 'Sim' : 'Não',
+      mudou_progresso: d.mudou_progresso
+        ? 'Sim'
+        : gestaoPdiConcluido(d.progresso)
+          ? 'Concluído (100%)'
+          : 'Não',
       tem_evidencia: d.tem_evidencia ? 'Sim' : 'Não',
       tem_1a1: d.tem_1a1 ? 'Sim' : 'Não',
       status: d.status,

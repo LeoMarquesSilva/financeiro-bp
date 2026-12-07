@@ -970,8 +970,8 @@ function regrasPdi(c: GestaoPdiFenixCtx): string[] {
   return [
     'Cada linha é uma pessoa elegível em um mês, na aba Elegíveis da planilha de Gestão de PDI.',
     'Junho é a base do indicador: todos contam como aptos (100%).',
-    'De julho em diante, apta = o progresso do PDI mudou em relação ao mês anterior, evidência de execução = "Sim" e pelo menos um 1:1 no mês.',
-    'Só entra na conta quem tem evidência, 1:1, progresso e progresso do mês anterior preenchidos. Um desvio só conta quando o critério de apuração também está preenchido na aba de desvios.',
+    'De julho em diante, apta = o progresso do PDI mudou em relação ao mês anterior (ou está em 100%, sem olhar o mês anterior), evidência de execução = "Sim" e pelo menos um 1:1 no mês.',
+    'Só entra na conta quem tem evidência, 1:1, progresso e progresso do mês anterior preenchidos (com 100% o mês anterior não é exigido). Um desvio só conta quando o critério de apuração também está preenchido na aba de desvios.',
     ...(c.ano >= 2026 ? ['Uma colaboradora em licença-maternidade fica fora a partir de set/2026.'] : []),
     c.area ? `Só pessoas da área ${c.area}.` : 'Todas as áreas.',
   ]
@@ -1088,7 +1088,7 @@ function explicarPdiContagem(c: GestaoPdiFenixCtx, campo: 'aptas' | 'desvios'): 
         : `Quantas avaliações mensais de PDI tinham os critérios preenchidos e falharam em pelo menos um em ${c.periodo}${c.pessoa ? ` (${c.pessoa})` : ''}.`,
     formula:
       campo === 'aptas'
-        ? 'Aptas = progresso mudou + evidência "Sim" + 1:1 no mês (junho: todos)'
+        ? 'Aptas = progresso mudou (ou está em 100%) + evidência "Sim" + 1:1 no mês (junho: todos)'
         : 'Desvios = avaliações com critérios preenchidos − aptas',
     conta,
     filtros: filtrosPdi(c),

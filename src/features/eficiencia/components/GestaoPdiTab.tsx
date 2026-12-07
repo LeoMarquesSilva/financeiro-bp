@@ -276,7 +276,7 @@ export function GestaoPdiTab({
         <EficienciaKpiCard
           title="Aptas"
           value={String(aptas)}
-          hint="Progresso alterou + evidência Sim + 1:1 ≥ 1"
+          hint="Progresso alterou (ou está em 100%) + evidência Sim + 1:1 ≥ 1"
           icon={Target}
           accentClass="bg-slate-100 text-slate-700"
           loading={loadingPeriodo}

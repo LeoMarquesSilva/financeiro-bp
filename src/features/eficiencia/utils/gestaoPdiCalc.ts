@@ -30,6 +30,11 @@ export function progressoMesAnteriorElegiveis(
 /** Junho = baseline 100% (regra de negócio validada). */
 export const GESTAO_PDI_MES_BASELINE = 6
 
+/** PDI concluído: com 100% não há como mudar o progresso, então o mês anterior não importa. */
+export function gestaoPdiConcluido(progresso: number | string | null | undefined): boolean {
+  return progresso != null && Number(progresso) >= 100
+}
+
 /** Licença-maternidade: fora do indicador a partir de set/2026. */
 const LICENCA_MATERNIDADE_DESDE = { ano: 2026, mes: 9 } as const
 
@@ -64,7 +69,8 @@ function evidenciasOk(v: string | null | undefined): boolean {
 
 /**
  * Sem os 3 critérios preenchidos não há resultado: evidência, 1:1 e progresso
- * (base do desvio). Vazio ou "-" fica de fora do percentual.
+ * (base do desvio). Vazio ou "-" fica de fora do percentual. Com o PDI em 100%
+ * o progresso do mês anterior não é exigido.
  */
 function criteriosPdiPreenchidos(
   cur: GestaoPdiElegivelRow,
@@ -74,7 +80,7 @@ function criteriosPdiPreenchidos(
     textoPreenchido(cur.evidencias_execucao) &&
     cur.one_a_one != null &&
     cur.progresso != null &&
-    progressoAnterior != null
+    (progressoAnterior != null || gestaoPdiConcluido(cur.progresso))
   )
 }
 
@@ -127,7 +133,7 @@ export function avaliarGestaoPdi(
       const apta =
         cur.mes === GESTAO_PDI_MES_BASELINE
           ? true
-          : mudouProgresso && temEvidencia && tem1a1
+          : (mudouProgresso || gestaoPdiConcluido(cur.progresso)) && temEvidencia && tem1a1
       if (
         cur.mes !== GESTAO_PDI_MES_BASELINE &&
         !apta &&
