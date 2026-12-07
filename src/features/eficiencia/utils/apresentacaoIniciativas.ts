@@ -15,6 +15,9 @@ import { formatPercent } from '@/shared/utils/format'
 /** Meta de iniciativas estratégicas em cada mês. */
 export const INICIATIVAS_META_MENSAL = 2
 
+/** Quantos meses, contando do fim do período, ficam com fundo destacado na tabela de entregas. */
+export const INICIATIVAS_MESES_DESTAQUE_ENTREGAS = 2
+
 export type IniciativasMesEvo = {
   mes: number
   mesLabel: string
@@ -150,6 +153,15 @@ export function mesDestaqueFiltro(
   return agora.getMonth() + 1
 }
 
+/** Últimos meses do período (meses escolhidos ou jan até o mês de referência). */
+function mesesDestaqueEntregas(mesesEscopo: number[] | null, mesDestaque: number): Set<number> {
+  const periodo =
+    mesesEscopo && mesesEscopo.length > 0
+      ? [...mesesEscopo].sort((a, b) => a - b)
+      : Array.from({ length: mesDestaque }, (_, i) => i + 1)
+  return new Set(periodo.slice(-INICIATIVAS_MESES_DESTAQUE_ENTREGAS))
+}
+
 function itemNoEscopo(
   dataIso: string | null,
   ano: number,
@@ -234,6 +246,7 @@ export function buildApresentacaoIniciativas(
       (tipoItem(i.tags) === 'Projetos' || tipoItem(i.tags) === 'Melhorias'),
   )
 
+  const destaqueEntregas = mesesDestaqueEntregas(mesesEscopo, mesDestaque)
   const entregas: IniciativasEntrega[] = itensEscopo
     .map((i: OpsLegaisIniciativasItem) => {
       const mes = i.data ? Number(i.data.slice(5, 7)) : null
@@ -246,7 +259,7 @@ export function buildApresentacaoIniciativas(
         mes: Number.isFinite(mes) ? mes : null,
         horas: i.horas,
         tags: i.tags,
-        destaque: mes === mesDestaque,
+        destaque: mes != null && destaqueEntregas.has(mes),
       }
     })
     .sort((a, b) => (b.data ?? '').localeCompare(a.data ?? ''))
