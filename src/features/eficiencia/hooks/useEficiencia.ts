@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { MesFiltroEficiencia } from '../constants'
 import { eficienciaService } from '../services/eficienciaService'
 import type {
@@ -355,6 +355,9 @@ export function useOpsLegaisTarefas(
   const { data, error, isLoading } = useQuery({
     queryKey: ['eficiencia', 'ops-legais-tarefas', ano, mesFiltro],
     enabled,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const [ranking, responsum] = await Promise.all([
         eficienciaService.fetchOpsLegaisTarefasRanking(ano, mesFiltro),

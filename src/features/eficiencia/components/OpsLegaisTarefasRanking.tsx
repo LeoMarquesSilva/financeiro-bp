@@ -5,6 +5,7 @@ import { Avatar } from '@/shared/components/Avatar'
 import { formatPercent } from '@/shared/utils/format'
 import { useTeamMembers } from '@/features/inadimplencia/hooks/useTeamMembers'
 import { useBpUsuariosAvatar } from '../hooks/useBpUsuariosAvatar'
+import { OPS_LEGAIS_CADASTRO_CONTROLADORIA } from '../constants'
 import { resolvePessoaDisplayNome } from '../utils/formatPessoaNome'
 import { resolvePessoaAvatarUrl } from '../utils/resolvePessoaAvatar'
 import type { OpsLegaisTarefasRankingRow } from '../types/eficiencia.types'
@@ -16,6 +17,26 @@ type Props = {
 
 function formatInt(n: number): string {
   return n.toLocaleString('pt-BR')
+}
+
+function chavePessoa(nome: string): string {
+  return nome
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLocaleLowerCase('pt-BR')
+    .replace(/\s+/g, ' ')
+}
+
+function mesmaPessoa(a: string, b: string): boolean {
+  const ka = chavePessoa(a)
+  const kb = chavePessoa(b)
+  if (ka === kb) return true
+  if (ka.startsWith(`${kb} `) || kb.startsWith(`${ka} `)) return true
+  const ta = ka.split(' ').filter((t) => t.length > 2)
+  const tb = kb.split(' ').filter((t) => t.length > 2)
+  if (ta.length < 2 || tb.length < 2 || ta[0] !== tb[0]) return false
+  return ta[1] === tb[1] || ta[ta.length - 1] === tb[tb.length - 1]
 }
 
 const RANK_RING: Record<number, string> = {
@@ -34,14 +55,19 @@ export function OpsLegaisTarefasRanking({ rows, loading }: Props) {
   const { teamMembers } = useTeamMembers()
   const { usuarios: avatarCatalog } = useBpUsuariosAvatar()
 
-  const top5 = useMemo(
-    () =>
-      [...rows]
-        .filter((r) => r.rank_atividades <= 5)
-        .sort((a, b) => a.rank_atividades - b.rank_atividades || b.total_atividades - a.total_atividades)
-        .slice(0, 5),
-    [rows],
-  )
+  const top5 = useMemo(() => {
+    const controladoria = OPS_LEGAIS_CADASTRO_CONTROLADORIA.flatMap((nome) => {
+      const hit = rows.find((r) => mesmaPessoa(r.pessoa, nome))
+      return hit ? [{ ...hit, pessoa: nome }] : []
+    }).sort(
+      (a, b) => b.total_atividades - a.total_atividades || a.pessoa.localeCompare(b.pessoa, 'pt-BR'),
+    )
+    const extras = [...rows]
+      .filter((r) => !controladoria.some((c) => mesmaPessoa(c.pessoa, r.pessoa)))
+      .sort((a, b) => a.rank_atividades - b.rank_atividades || b.total_atividades - a.total_atividades)
+      .slice(0, Math.max(0, 5 - controladoria.length))
+    return [...controladoria, ...extras]
+  }, [rows])
 
   if (loading) {
     return (
@@ -65,6 +91,7 @@ export function OpsLegaisTarefasRanking({ rows, loading }: Props) {
         {top5.map((r) => {
           const nome = resolvePessoaDisplayNome(r.pessoa, teamMembers, avatarCatalog)
           const avatar = resolvePessoaAvatarUrl(r.pessoa, teamMembers, avatarCatalog)
+          const email = avatarCatalog.find((u) => mesmaPessoa(u.nome, r.pessoa))?.email
           const rank = r.rank_atividades
           const top = rank <= 3
           return (
@@ -78,6 +105,7 @@ export function OpsLegaisTarefasRanking({ rows, loading }: Props) {
               <div className="flex items-start gap-3">
                 <Avatar
                   src={avatar}
+                  email={email}
                   fallbackSrc={avatar?.replace(/\.jpg$/i, '.png')}
                   fullName={nome}
                   size="lg"
