@@ -185,6 +185,28 @@ function formatHoras(horas: number): string {
   return `${h}:${String(m).padStart(2, '0')}`
 }
 
+/** O PostgREST do FORJAI devolve no máximo 1000 linhas por consulta. */
+const PAGE_SIZE = 1000
+
+type PageResult = { data: unknown[] | null; error: { message: string } | null }
+type PagedQuery = { range: (from: number, to: number) => PromiseLike<PageResult> }
+
+/**
+ * Busca a tabela inteira em páginas. Sem isso, tarefas e responsáveis acima de 1000
+ * linhas somem do painel. A consulta precisa ter ordem estável (coluna única) para
+ * as páginas não repetirem nem pularem linhas.
+ */
+async function fetchAll<T>(query: () => PagedQuery): Promise<{ data: T[]; error: { message: string } | null }> {
+  const rows: T[] = []
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await query().range(from, from + PAGE_SIZE - 1)
+    if (error) return { data: rows, error }
+    const page = (data ?? []) as T[]
+    rows.push(...page)
+    if (page.length < PAGE_SIZE) return { data: rows, error: null }
+  }
+}
+
 function deliveryDate(p: ProjectRow, stage: StageRow | undefined): string | null {
   return isoDate(p.completed_at) ?? (stage?.counts_as_delivery ? isoDate(p.production_date) : null)
 }
@@ -235,21 +257,36 @@ Deno.serve(async (req) => {
       { data: times, error: timesErr },
       { data: priorities, error: prioritiesErr },
     ] = await Promise.all([
-      forjai.from('project_stages').select('id,slug,name,counts_as_delivery,is_terminal'),
-      forjai
-        .from('projects')
-        .select(
-          'id,name,slug,project_type,completed_at,production_date,target_date,owner_user_id,stage_id,archived_at',
-        )
-        .is('archived_at', null),
-      forjai
-        .from('tasks')
-        .select('id,project_id,parent_task_id,name,status_id,completed_at,estimate_minutes'),
-      forjai.from('task_statuses').select('id,slug,name,is_done'),
-      forjai.from('profiles').select('id,full_name,email'),
-      forjai.from('task_assignees').select('task_id,user_id'),
-      forjai.from('time_entries').select('project_id,duration_seconds'),
-      forjai.from('v_project_priority_current').select('project_id,score_total,priority_class,rank'),
+      fetchAll<StageRow>(() =>
+        forjai.from('project_stages').select('id,slug,name,counts_as_delivery,is_terminal').order('id'),
+      ),
+      fetchAll<ProjectRow>(() =>
+        forjai
+          .from('projects')
+          .select(
+            'id,name,slug,project_type,completed_at,production_date,target_date,owner_user_id,stage_id,archived_at',
+          )
+          .is('archived_at', null)
+          .order('id'),
+      ),
+      fetchAll<TaskRow>(() =>
+        forjai
+          .from('tasks')
+          .select('id,project_id,parent_task_id,name,status_id,completed_at,estimate_minutes')
+          .order('id'),
+      ),
+      fetchAll<StatusRow>(() => forjai.from('task_statuses').select('id,slug,name,is_done').order('id')),
+      fetchAll<ProfileRow>(() => forjai.from('profiles').select('id,full_name,email').order('id')),
+      fetchAll<AssigneeRow>(() =>
+        forjai.from('task_assignees').select('task_id,user_id').order('task_id').order('user_id'),
+      ),
+      fetchAll<TimeRow>(() => forjai.from('time_entries').select('project_id,duration_seconds').order('id')),
+      fetchAll<PriorityRow>(() =>
+        forjai
+          .from('v_project_priority_current')
+          .select('project_id,score_total,priority_class,rank')
+          .order('project_id'),
+      ),
     ])
 
     const firstErr =
