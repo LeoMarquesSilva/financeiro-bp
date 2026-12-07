@@ -10,7 +10,7 @@ import {
   abrirRelatorioFinanceiro,
   baixarCsvRelatorio,
   configureRelatorioFinanceiroFiltros,
-  periodoMesAtualBR,
+  periodoUltimos30DiasBR,
   withViosBrowser,
 } from './financeiroRelatorioViosUtils.js';
 
@@ -22,7 +22,7 @@ const PARCELAS_LINK =
 async function main() {
   await withViosBrowser(async ({ page, context, config }) => {
     await abrirRelatorioFinanceiro(page, config, PARCELAS_PATH);
-    const periodo = periodoMesAtualBR();
+    const periodo = periodoUltimos30DiasBR();
     await configureRelatorioFinanceiroFiltros(page, config, {
       ...periodo,
       situacao: ['TODAS', 'TODOS'],

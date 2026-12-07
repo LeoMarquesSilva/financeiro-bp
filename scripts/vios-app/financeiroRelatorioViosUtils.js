@@ -45,9 +45,29 @@ export async function logoutVios(page, config) {
   await page.goto(`${config.baseUrl}/logout.php`, { waitUntil: 'domcontentloaded', timeout: 0 });
 }
 
+function rotuloNormalizado(rotulo) {
+  return String(rotulo || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
 /**
- * Seleciona tipos de título no multiselect do relatório financeiro VIOS.
+ * O combo de tipo do VIOS é de escolha única (TODOS | PAGAR | RECEBER).
+ * Pedir RECEBER e PAGAR juntos marca os dois no <select>, e o navegador
+ * conserva só o último — a tela ficava em RECEBER e o CSV saía sem PAGAR.
+ * Nesse caso a opção correta é TODOS.
  */
+function alvoTipoTitulo(tipos, opcoes) {
+  const pedidos = tipos.map(rotuloNormalizado);
+  const querReceber = pedidos.includes('RECEBER');
+  const querPagar = pedidos.includes('PAGAR');
+  const temTodos = opcoes.some((opcao) => rotuloNormalizado(opcao) === 'TODOS');
+  if (querReceber && querPagar && temTodos) return 'TODOS';
+  if (pedidos.length === 1) return pedidos[0];
+  return null;
+}
+
 export async function selectTitulosTipos(page, tipos) {
   const button = page.locator('button[data-id="pesq[titulos_tipos_id]"]').first();
   try {
@@ -56,25 +76,123 @@ export async function selectTitulosTipos(page, tipos) {
     console.warn('Dropdown de tipos não apareceu — seguindo com o padrão da tela.');
     return;
   }
-  await button.click({ timeout: 15_000 });
-  await page.waitForTimeout(500);
 
-  await page.evaluate((tiposSelecionados) => {
-    const items = document.querySelectorAll('.dropdown-menu.inner a.dropdown-item, .dropdown-menu.show .dropdown-item, .dropdown-menu .dropdown-item');
-    for (const item of items) {
-      const text = (item.querySelector('span.text')?.textContent || item.textContent || '').trim().toUpperCase();
-      if (tiposSelecionados.includes(text)) {
-        item.click();
+  const resultado = await page.evaluate((tiposSelecionados) => {
+    const norm = (rotulo) =>
+      String(rotulo || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+    const button = document.querySelector('button[data-id="pesq[titulos_tipos_id]"]');
+    const wrap = button?.closest('.bootstrap-select, .btn-group');
+    const select =
+      wrap?.querySelector('select') ||
+      document.querySelector('select[name="pesq[titulos_tipos_id]"]') ||
+      document.querySelector('select[id="pesq[titulos_tipos_id]"]');
+    if (!select) {
+      return { ok: false, opcoes: [], selecionadas: [], alvo: '', motivo: 'select não encontrado' };
+    }
+
+    const opcoes = [...select.options]
+      .map((opt) => (opt.textContent || opt.label || '').trim())
+      .filter(Boolean);
+    const pedidos = tiposSelecionados.map(norm);
+    const temTodos = opcoes.some((opcao) => norm(opcao) === 'TODOS');
+    const alvo =
+      pedidos.includes('RECEBER') && pedidos.includes('PAGAR') && temTodos
+        ? 'TODOS'
+        : pedidos.length === 1
+          ? pedidos[0]
+          : '';
+    if (!alvo) {
+      return { ok: false, opcoes, selecionadas: [], alvo, motivo: 'sem opção única para os tipos pedidos' };
+    }
+
+    const opt = [...select.options].find((item) => norm(item.textContent || item.label) === alvo);
+    if (!opt) {
+      return { ok: false, opcoes, selecionadas: [], alvo, motivo: 'opção alvo não encontrada' };
+    }
+    for (const item of select.options) item.selected = false;
+    opt.selected = true;
+    select.value = opt.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const jq = window.jQuery || window.$;
+    if (jq?.fn?.selectpicker) {
+      try {
+        jq(select).selectpicker('val', opt.value);
+        jq(select).selectpicker('refresh');
+      } catch {
+        try {
+          jq(select).selectpicker('refresh');
+        } catch {
+          /* o value do select já foi gravado */
+        }
       }
     }
-  }, tipos.map((t) => t.toUpperCase()));
+    return {
+      ok: true,
+      opcoes,
+      alvo,
+      selecionadas: [...select.selectedOptions].map((item) => (item.textContent || item.label || '').trim()),
+    };
+  }, tipos);
 
-  await page.click('body', { timeout: 10_000 }).catch(() => {});
-  await page.waitForTimeout(300);
+  console.log(`Opções de tipo no VIOS: ${resultado.opcoes.join(' | ') || '(nenhuma)'}`);
+  if (resultado.alvo === 'TODOS') {
+    console.log('RECEBER e PAGAR não podem ser marcados juntos; selecionando TODOS.');
+  }
+
+  let selecionadas = resultado.selecionadas.join(', ');
+  let rotuloBotao = ((await button.innerText()) || '').replace(/\s+/g, ' ').trim();
+  const telaConfere = () =>
+    rotuloNormalizado(selecionadas) === resultado.alvo || rotuloNormalizado(rotuloBotao) === resultado.alvo;
+
+  if (resultado.ok && resultado.alvo && !telaConfere()) {
+    await button.click();
+    await page.waitForTimeout(400);
+    await page.evaluate((alvo) => {
+      const norm = (rotulo) =>
+        String(rotulo || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toUpperCase();
+      const itens = document.querySelectorAll(
+        '.bootstrap-select.open li a, .bootstrap-select.show li a, .dropdown-menu.open li a, .dropdown-menu.show a',
+      );
+      for (const item of itens) {
+        const texto = norm(item.querySelector('.text')?.textContent || item.textContent);
+        if (texto === alvo) {
+          item.click();
+          return;
+        }
+      }
+    }, resultado.alvo);
+    await page.click('body');
+    await page.waitForTimeout(300);
+    rotuloBotao = ((await button.innerText()) || '').replace(/\s+/g, ' ').trim();
+    if (rotuloNormalizado(rotuloBotao) === resultado.alvo) selecionadas = rotuloBotao;
+  }
+
+  console.log(`Tipos marcados: ${selecionadas || rotuloBotao || '(vazio)'}`);
+
+  const cobrePedido =
+    resultado.alvo === 'TODOS'
+      ? telaConfere()
+      : tipos.every(
+          (tipo) =>
+            rotuloNormalizado(selecionadas) === rotuloNormalizado(tipo) ||
+            rotuloNormalizado(rotuloBotao) === rotuloNormalizado(tipo),
+        );
+  if (!resultado.ok || !cobrePedido) {
+    const esperado = resultado.alvo || alvoTipoTitulo(tipos, resultado.opcoes) || tipos.join(' e ');
+    throw new Error(
+      `O relatório não ficou com ${esperado} marcado (opções: "${resultado.opcoes.join(' | ') || 'nenhuma'}"; tela: "${rotuloBotao}"). A carga sairia incompleta.`,
+    );
+  }
 }
 
-/** Primeiro dia do mês atual até hoje (fuso America/Sao_Paulo). */
-export function periodoMesAtualBR(now = new Date()) {
+/** Hoje menos 30 dias até hoje (fuso America/Sao_Paulo). */
+export function periodoUltimos30DiasBR(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
     year: 'numeric',
@@ -82,12 +200,17 @@ export function periodoMesAtualBR(now = new Date()) {
     day: '2-digit',
   }).formatToParts(now);
   const get = (type) => parts.find((p) => p.type === type)?.value;
-  const year = get('year');
-  const month = get('month');
-  const day = get('day');
+  const hoje = new Date(Date.UTC(Number(get('year')), Number(get('month')) - 1, Number(get('day'))));
+  const inicio = new Date(hoje);
+  inicio.setUTCDate(inicio.getUTCDate() - 30);
+  const fmt = (data) => {
+    const dia = String(data.getUTCDate()).padStart(2, '0');
+    const mes = String(data.getUTCMonth() + 1).padStart(2, '0');
+    return `${dia}/${mes}/${data.getUTCFullYear()}`;
+  };
   return {
-    dataInicio: `01/${month}/${year}`,
-    dataFim: `${day}/${month}/${year}`,
+    dataInicio: fmt(inicio),
+    dataFim: fmt(hoje),
   };
 }
 
@@ -97,7 +220,7 @@ async function clickDropdownItem(page, buttonSelector, itemText) {
   await page.waitForTimeout(200);
   await page.click(buttonSelector);
   await page.waitForTimeout(500);
-  const clicked = await page.evaluate((wanted) => {
+  const clicked = await page.evaluate(({ wanted, buttonSelector }) => {
     const normalize = (text) =>
       String(text)
         .normalize('NFD')
@@ -106,21 +229,29 @@ async function clickDropdownItem(page, buttonSelector, itemText) {
         .trim()
         .toUpperCase();
     const targets = wanted.map(normalize);
-    const items = document.querySelectorAll(
-      '.dropdown-menu.show .dropdown-item, .dropdown-menu.inner.show .dropdown-item',
-    );
+    const button = document.querySelector(buttonSelector);
+    const menu = button?.closest('.bootstrap-select, .btn-group')?.querySelector('.dropdown-menu');
+    const items = (menu || document).querySelectorAll('li a, .dropdown-item');
+    const opcoes = [];
+    const candidatos = [];
     for (const item of items) {
       const label = (item.querySelector('span.text')?.textContent || item.textContent || '').trim();
+      if (label) opcoes.push(label);
       const normalized = normalize(label);
-      if (targets.some((t) => normalized === t || normalized.includes(t))) {
-        item.click();
-        return true;
-      }
+      const exato = targets.some((t) => normalized === t);
+      const contem = targets.some((t) => normalized.includes(t));
+      if (exato || contem) candidatos.push({ item, exato });
     }
-    return false;
-  }, labels);
-  if (!clicked) {
-    throw new Error(`Item de dropdown não encontrado: ${labels.join(' | ')}`);
+    const escolhido = candidatos.find((c) => c.exato) || candidatos[0];
+    if (escolhido) {
+      escolhido.item.click();
+      return { ok: true, opcoes };
+    }
+    return { ok: false, opcoes };
+  }, { wanted: labels, buttonSelector });
+  if (!clicked?.ok) {
+    const vistas = clicked?.opcoes?.length ? clicked.opcoes.join(' | ') : 'nenhuma';
+    throw new Error(`Item de dropdown não encontrado: ${labels.join(' | ')}. Opções na tela: ${vistas}`);
   }
   await page.click('body');
   await page.waitForTimeout(300);
@@ -174,6 +305,9 @@ export async function configureRelatorioFinanceiroFiltros(page, config, options 
 
 export async function baixarCsvRelatorio(page, context, config, { linkSelector, label }) {
   console.log(`Iniciando pesquisa (${label})...`);
+  await page.evaluate((selector) => {
+    document.querySelectorAll(selector).forEach((el) => el.remove());
+  }, linkSelector);
   await page.click('#Pesq');
   console.log('Aguardando link de download...');
   const linkHandle = await page.waitForSelector(linkSelector, { timeout: 0 });

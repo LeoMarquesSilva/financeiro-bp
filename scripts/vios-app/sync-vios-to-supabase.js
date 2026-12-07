@@ -1299,6 +1299,8 @@ export async function runSyncRelatorioFinanceiro(filePathOrCsvContent, options =
   const supabase = createClient(url, key);
  
   const rows = [];
+  let ignoradasIncompletas = 0;
+  const amostraIgnoradas = [];
   for (const row of dataRows) {
     const ciTitulo = idx.ci_titulo >= 0 ? parseInt(String(row[idx.ci_titulo] ?? '').replace(/\D/g, ''), 10) : NaN;
     const ciParcela = idx.ci_parcela >= 0 ? parseInt(String(row[idx.ci_parcela] ?? '').replace(/\D/g, ''), 10) : NaN;
@@ -1310,6 +1312,8 @@ export async function runSyncRelatorioFinanceiro(filePathOrCsvContent, options =
     const situacao = situacaoRaw || 'ABERTO';
  
     if (Number.isNaN(ciTitulo) || Number.isNaN(ciParcela) || !dataVencimento || !nroTitulo || !cliente || valor == null) {
+      ignoradasIncompletas++;
+      if (amostraIgnoradas.length < 20 && !Number.isNaN(ciTitulo)) amostraIgnoradas.push(ciTitulo);
       continue;
     }
  
@@ -1344,6 +1348,15 @@ export async function runSyncRelatorioFinanceiro(filePathOrCsvContent, options =
       data_baixa: dataBaixa,
       plano_contas: textOpt(idx.plano_contas),
     });
+  }
+
+  if (ignoradasIncompletas > 0) {
+    console.warn(
+      '[Sync Supabase] Parcelas ignoradas (faltou CI, parcela, vencimento, número, cliente ou valor):',
+      ignoradasIncompletas,
+      '| CIs:',
+      amostraIgnoradas.join(', ') || '(sem CI)',
+    );
   }
 
   // Uma linha por ci_titulo: evita "ON CONFLICT DO UPDATE cannot affect row a second time" no mesmo lote.
