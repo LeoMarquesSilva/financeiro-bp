@@ -14,6 +14,8 @@ import { eficienciaService } from '../services/eficienciaService'
 import type { NpsKpi } from '../utils/npsCalc'
 import type { ApresentacaoFinanceiroBundle } from '../utils/apresentacaoFinanceiro'
 import { valorExibicaoEvolucao } from '@/features/receita/utils/receitaInadimplenciaCalc'
+import { metaDoPeriodoDaSerie } from '@/features/receita/utils/receitaMes'
+import type { GestaoVistaMesRow } from '@/features/receita/types/receita.types'
 import {
   anosNoPeriodo,
   compareMesAno,
@@ -366,14 +368,19 @@ export function ApresentacaoJuridicoUnificadoBloco({
 
     const acumuladoReceita: HeatCell = (() => {
       let recebido = 0
-      let meta = 0
+      const linhasPorAno = new Map<number, GestaoVistaMesRow[]>()
       for (const slot of slots) {
         if (slot.mes < MES_INICIO_RESULTADO) continue
         const gestao = financeiroByAno.get(slot.ano)?.mesesPorArea.get(null) ?? []
         const row = gestao.find((m) => m.mes === slot.mes)
         if (!row) continue
         recebido += row.recebido ?? 0
-        meta += row.meta ?? 0
+        linhasPorAno.set(slot.ano, [...(linhasPorAno.get(slot.ano) ?? []), row])
+      }
+      // Meta do período por ano, sem contar duas vezes o que faltou (não a soma das metas ajustadas).
+      let meta = 0
+      for (const [anoSlot, linhas] of linhasPorAno) {
+        meta += metaDoPeriodoDaSerie(linhas, financeiroByAno.get(anoSlot)?.rows ?? [], anoSlot)
       }
       if (meta <= 0) return VAZIA
       return pctCell((recebido / meta) * 100)

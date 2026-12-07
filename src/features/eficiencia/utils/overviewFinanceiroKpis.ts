@@ -1,6 +1,7 @@
 import { calcularAtingimentoMetaKpi } from '@/features/receita/utils/receitaAcumuladoChart'
 import { buildGestaoVistaConsolidado } from '@/features/receita/utils/receitaGestaoVista'
 import { mesMaxDisponivelInadimplencia } from '@/features/receita/constants'
+import { metaDoPeriodoDaSerie } from '@/features/receita/utils/receitaMes'
 import {
   calcularPctInadimplencia,
   previstoMesEvolucao,
@@ -34,7 +35,11 @@ function filterGestaoMeses(
   return meses.filter((m) => mesNoEscopoFinanceiro(m.mes, filtro, ano))
 }
 
-/** Receita Bruta (% recebido ÷ meta mensal); acum. Jun+ = recebido ÷ meta anual (meses com meta). */
+/**
+ * Receita Bruta (% recebido ÷ meta mensal); acum. Jun+ = recebido ÷ meta anual (meses com meta).
+ * Vários meses ou Resultado: recebido ÷ meta do período, sem contar duas vezes o que faltou
+ * ({@link metaDoPeriodoDaSerie}).
+ */
 export function buildOverviewReceitaBruta(
   gestaoMeses: GestaoVistaMesRow[],
   rows: ReceitaMesRow[],
@@ -65,7 +70,7 @@ export function buildOverviewReceitaBruta(
   ) {
     const filtrados = filterGestaoMeses(gestaoMeses, mesFiltro, ano)
     const recebido = filtrados.reduce((s, m) => s + (m.recebido ?? 0), 0)
-    const meta = filtrados.reduce((s, m) => s + (m.meta ?? 0), 0)
+    const meta = metaDoPeriodoDaSerie(filtrados, rows, ano, ref)
     if (meta <= 0) return { cells, acumulado: { value: null, label: '-' } }
     const pct = (recebido / meta) * 100
     return { cells, acumulado: { value: pct, label: PCT0(pct) } }
@@ -170,7 +175,7 @@ export function receitaBrutaMonetarioAcumulado(
   ) {
     const filtrados = filterGestaoMeses(gestaoMeses, mesFiltro, ano)
     const recebido = filtrados.reduce((s, m) => s + (m.recebido ?? 0), 0)
-    const meta = filtrados.reduce((s, m) => s + (m.meta ?? 0), 0)
+    const meta = metaDoPeriodoDaSerie(filtrados, rows, ano, ref)
     if (meta <= 0 && recebido <= 0) return null
     return { recebido, meta }
   }

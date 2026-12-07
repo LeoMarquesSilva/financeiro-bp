@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { aplicarMetaRebalanceada, metaDoPeriodo } from '../src/features/receita/utils/receitaMes.ts'
+import { aplicarMetaRebalanceada, metaDoPeriodo, metaDoPeriodoDaSerie } from '../src/features/receita/utils/receitaMes.ts'
 
 // Números reais de 2026 (SIOE, 07/12/2026): meta de R$ 1.428.571,43 por mês de jun a dez.
 const BASE = 1428571.43
@@ -65,4 +65,35 @@ test('mês acima da meta não reduz o período', () => {
   ]
   assert.equal(metaDoPeriodo(rows, [6, 7], 2026, REF), 200)
   assert.equal(metaDoPeriodo(rows, [7], 2026, REF), 100)
+})
+
+test('painel de Metas, jun–nov do escritório: meta de R$ 8,57 mi e 84,63% (era 72,67%)', () => {
+  const rows = linhas()
+  const serie = rows.filter((r) => r.mes >= 6 && r.mes <= 11).map((r) => ({ mes: r.mes, meta: r.meta }))
+  const somaAntiga = serie.reduce((s, m) => s + m.meta, 0)
+  assert.equal(centavos(somaAntiga), 9982335.98)
+  const meta = metaDoPeriodoDaSerie(serie, rows, 2026, REF)
+  assert.equal(centavos(meta), centavos(BASE * 6))
+  const recebido = [6, 7, 8, 9, 10, 11].reduce((s, m) => s + RECEBIDO[m], 0)
+  assert.equal(Math.round((recebido / meta) * 10000) / 100, 84.63)
+})
+
+test('área: meta do período = meta do escritório × fatia da área', () => {
+  const rows = linhas()
+  const fatia = 0.4685 // Insolvência
+  const serie = rows.filter((r) => r.mes >= 6 && r.mes <= 11).map((r) => ({ mes: r.mes, meta: r.meta * fatia }))
+  const meta = metaDoPeriodoDaSerie(serie, rows, 2026, REF)
+  assert.equal(centavos(meta), centavos(BASE * 6 * fatia))
+})
+
+test('série de um mês só continua com a meta ajustada do mês', () => {
+  const rows = linhas()
+  const nov = rows.find((r) => r.mes === 11)!
+  assert.equal(centavos(metaDoPeriodoDaSerie([{ mes: 11, meta: nov.meta }], rows, 2026, REF)), centavos(nov.meta))
+})
+
+test('jun–dez (Gestão à Vista) fecha na meta do ano', () => {
+  const rows = linhas()
+  const serie = rows.filter((r) => r.mes >= 6).map((r) => ({ mes: r.mes, meta: r.meta }))
+  assert.equal(centavos(metaDoPeriodoDaSerie(serie, rows, 2026, REF)), 10000000.01)
 })
