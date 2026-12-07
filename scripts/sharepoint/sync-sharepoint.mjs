@@ -7,7 +7,7 @@
  *    agendamento (solicitações), treinamentos
  *  - Arquivos em bibliotecas (site Controladoria): Tarefas.csv, Historico/*.csv,
  *    Turnover BP (1).xlsx, Feriados.xlsx, Decisoes Processuais.csv,
- *    Base de Gestão de PDI.xlsx (aba Elegíveis)
+ *    Base de Gestão de PDI.xlsx (aba Elegíveis), CLIENTES INATIVOS.xlsx
  *
  * Uso:
  *   node scripts/sharepoint/sync-sharepoint.mjs                 # todas as fontes
@@ -117,6 +117,8 @@ const BASES_DIR = 'Núcleo de Cadastro/Bases Atualizacoes'
 /** Planilha de Gestão de PDI (aba Elegíveis) — path relativo à biblioteca Documentos Compartilhados. */
 const PDI_XLSX_PATH =
   'Gestão/DASHBOARDS/FECHAMENTO - LEGAL OPS/Apresentações e Indicadores/Indicadores/Base de Gestão de PDI.xlsx'
+/** Planilha de clientes inativos (aba CLIENTES INATIVOS) — Bloco Controladoria da apresentação. */
+const CLIENTES_INATIVOS_XLSX_PATH = 'Núcleo de Cadastro/Clientes Inativos/CLIENTES INATIVOS.xlsx'
 
 const MES_NOME_PARA_NUM = {
   janeiro: 1,
@@ -759,6 +761,27 @@ const FONTES = {
         upserted: elegiveisSync.upserted + desviosSync.upserted,
         deleted: elegiveisSync.deleted + desviosSync.deleted,
       }
+    },
+  },
+
+  clientes_inativos: {
+    tabela: 'sp_clientes_inativos',
+    async run(ctx) {
+      const buffer = await fetchDriveFile(ctx.siteControladoria, CLIENTES_INATIVOS_XLSX_PATH)
+      const raw = parseXlsxBuffer(buffer, 'CLIENTES INATIVOS')
+      // CNPJ/CPF fica de fora: a apresentação só usa grupo, categoria e data de saída.
+      const rows = raw
+        .map((r) => ({
+          data_saida: toIsoDate(parseDate(r['DATA SAÍDA'])),
+          grupo_cliente: strOrNull(r['Grupo Cliente']),
+          nome: strOrNull(r['Nome']),
+          tipo_saida: strOrNull(r['TIPO DA SAÍDA']),
+          categoria: strOrNull(r['Categoria']),
+        }))
+        .filter((r) => r.grupo_cliente || r.nome)
+      const comData = rows.filter((r) => r.data_saida).length
+      console.log(`[clientes_inativos] ${rows.length} linhas (${comData} com data de saída)`)
+      return await replaceAll('sp_clientes_inativos', rows, 'id')
     },
   },
 
@@ -1445,6 +1468,7 @@ const ORDEM = [
   'feriados',
   'turnover',
   'gestao_pdi',
+  'clientes_inativos',
   // usuarios_area (Usuários x Área.xlsx) removido: tabela legada do BI, não usada por RPC/KPI do SIOE.
   'publicacoes',
   'agendamento',

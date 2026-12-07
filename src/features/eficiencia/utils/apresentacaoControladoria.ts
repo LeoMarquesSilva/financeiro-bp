@@ -3,9 +3,22 @@ import { supabase } from '@/lib/supabaseClient'
 import { eficienciaService } from '../services/eficienciaService'
 import type { OpsLegaisResponsumDashboard } from '../types/eficiencia.types'
 import {
-  fetchClientesInativosAno,
+  agruparClientesInativos,
+  type ClienteInativoLinha,
   type ClientesInativosAno,
 } from './apresentacaoClientesInativos'
+
+/** sp_clientes_inativos vem da sync do SharePoint (CLIENTES INATIVOS.xlsx, Núcleo de Cadastro). */
+async function fetchClientesInativosAno(ano: number): Promise<ClientesInativosAno> {
+  const { data, error } = await supabase
+    .from('sp_clientes_inativos' as never)
+    .select('data_saida, grupo_cliente, categoria')
+    .gte('data_saida', `${ano}-01-01`)
+    .lte('data_saida', `${ano}-12-31`)
+    .limit(10000)
+  if (error) throw new Error(`Não foi possível carregar os clientes inativos: ${error.message}`)
+  return agruparClientesInativos((data ?? []) as unknown as ClienteInativoLinha[], ano)
+}
 
 export type ControladoriaMesRow = {
   mes: number

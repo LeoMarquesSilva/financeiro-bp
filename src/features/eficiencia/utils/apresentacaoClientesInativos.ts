@@ -1,8 +1,5 @@
 import { MESES_NOME } from '@/features/receita/constants'
 
-/** Planilha Controladoria em `public/team`. */
-export const CLIENTES_INATIVOS_XLSX_URL = '/team/CLIENTES%20INATIVOS.xlsx'
-
 export type ClienteInativoMesRow = {
   mes: number
   mesLabel: string
@@ -18,25 +15,11 @@ export type ClientesInativosAno = {
   total: number
 }
 
-function parseDataSaida(v: unknown, XLSX: typeof import('xlsx')): Date | null {
-  if (v == null || v === '') return null
-  if (typeof v === 'number' && Number.isFinite(v)) {
-    const d = XLSX.SSF.parse_date_code(v)
-    if (!d) return null
-    return new Date(d.y, d.m - 1, d.d)
-  }
-  const s = String(v).trim()
-  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/)
-  if (m) {
-    let y = Number(m[3])
-    if (y < 100) y += 2000
-    // Planilha vem em M/D/YY (Excel US).
-    return new Date(y, Number(m[1]) - 1, Number(m[2]))
-  }
-  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-  const d = new Date(s)
-  return Number.isNaN(d.getTime()) ? null : d
+/** Linha de sp_clientes_inativos (espelho de CLIENTES INATIVOS.xlsx no SharePoint). */
+export type ClienteInativoLinha = {
+  data_saida: string | null
+  grupo_cliente: string | null
+  categoria: string | null
 }
 
 function shortGrupo(g: string): string {
@@ -44,46 +27,34 @@ function shortGrupo(g: string): string {
 }
 
 /**
- * Clientes inativados a partir da planilha Controladoria.
- * Conta 1× por grupo_cliente na 1ª DATA SAÍDA do ano (categoria Cliente inativo).
+ * Clientes inativados no ano: conta 1× por grupo_cliente, no mês da 1ª data de saída
+ * do ano (só categoria "Cliente inativo"; categoria vazia também conta).
  */
-export async function fetchClientesInativosAno(ano: number): Promise<ClientesInativosAno> {
-  const XLSX = await import('xlsx')
-  const res = await fetch(CLIENTES_INATIVOS_XLSX_URL)
-  if (!res.ok) {
-    throw new Error(`Não foi possível carregar CLIENTES INATIVOS.xlsx (${res.status})`)
-  }
-  const buf = await res.arrayBuffer()
-  const wb = XLSX.read(buf, { type: 'array' })
-  const sheetName =
-    wb.SheetNames.find((n) => n.toUpperCase().includes('INATIV')) ?? wb.SheetNames[0]
-  if (!sheetName) throw new Error('Planilha de clientes inativos sem abas')
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName], {
-    defval: null,
-    raw: true,
-  })
-
-  /** chave grupo → 1ª saída no ano */
-  const byGrupo = new Map<string, { label: string; dt: Date }>()
-  for (const r of rows) {
-    const grupo = String(r['Grupo Cliente'] ?? '').trim()
+export function agruparClientesInativos(
+  linhas: ClienteInativoLinha[],
+  ano: number,
+): ClientesInativosAno {
+  /** chave grupo → 1ª saída no ano (YYYY-MM-DD) */
+  const byGrupo = new Map<string, { label: string; data: string }>()
+  for (const r of linhas) {
+    const grupo = String(r.grupo_cliente ?? '').trim()
     if (!grupo) continue
-    const cat = String(r['Categoria'] ?? '')
+    const cat = String(r.categoria ?? '')
       .trim()
       .toLowerCase()
     if (cat && cat !== 'cliente inativo') continue
-    const dt = parseDataSaida(r['DATA SAÍDA'], XLSX)
-    if (!dt || dt.getFullYear() !== ano) continue
+    const data = String(r.data_saida ?? '').slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(data) || Number(data.slice(0, 4)) !== ano) continue
     const key = grupo.toLowerCase()
     const prev = byGrupo.get(key)
-    if (!prev || dt < prev.dt) {
-      byGrupo.set(key, { label: shortGrupo(grupo), dt })
+    if (!prev || data < prev.data) {
+      byGrupo.set(key, { label: shortGrupo(grupo), data })
     }
   }
 
   const buckets = new Map<number, string[]>()
-  for (const { label, dt } of byGrupo.values()) {
-    const mes = dt.getMonth() + 1
+  for (const { label, data } of byGrupo.values()) {
+    const mes = Number(data.slice(5, 7))
     const list = buckets.get(mes) ?? []
     list.push(label)
     buckets.set(mes, list)
