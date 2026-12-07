@@ -142,6 +142,52 @@ export function aplicarMetaRebalanceada<T extends MetaRow>(
 }
 
 /**
+ * Meta de um conjunto de meses (ex.: jun–dez, out+nov) sem contar duas vezes o que faltou.
+ *
+ * A meta ajustada de um mês já carrega o que faltou nos meses fechados anteriores. Somar as
+ * metas ajustadas de um período conta a falta de um mês **de dentro do período** duas vezes:
+ * no próprio mês (que manteve a meta dele) e de novo nos meses seguintes.
+ * Ex. 2026: jun–dez somava R$ 12,73 mi em vez dos R$ 10 mi da meta.
+ *
+ * Regra: cada mês do período entra com a `metaBase` mais só as parcelas de falta que vieram
+ * de meses fechados **fora** do período.
+ * - Um mês sozinho → igual à meta ajustada do mês.
+ * - Todos os meses com meta (jun–dez) → soma das metas base (R$ 10 mi).
+ * - Out+nov → metas base de out e nov + o que faltou de jun–set e foi empurrado para eles.
+ */
+export function metaDoPeriodo(
+  rows: MetaRow[],
+  meses: Iterable<number>,
+  ano: number,
+  ref = new Date(),
+): number {
+  const periodo = new Set(meses)
+  const base = (r: MetaRow) => r.metaBase ?? r.meta
+  const comMeta = [...rows].sort((a, b) => a.mes - b.mes).filter((r) => base(r) > 0)
+
+  let total = comMeta.filter((r) => periodo.has(r.mes)).reduce((s, r) => s + base(r), 0)
+  const metaEfetiva = new Map<number, number>(comMeta.map((r) => [r.mes, base(r)]))
+
+  for (const r of comMeta) {
+    if (!isMesFechado(ano, r.mes, ref)) break
+
+    const faltou = (metaEfetiva.get(r.mes) ?? 0) - r.recebido
+    if (faltou <= 0) continue
+
+    const futuros = comMeta.filter((f) => f.mes > r.mes)
+    if (futuros.length === 0) continue
+
+    const parcela = faltou / futuros.length
+    for (const f of futuros) {
+      metaEfetiva.set(f.mes, (metaEfetiva.get(f.mes) ?? 0) + parcela)
+      if (!periodo.has(r.mes) && periodo.has(f.mes)) total += parcela
+    }
+  }
+
+  return total
+}
+
+/**
  * @deprecated Alias legado — use {@link aplicarMetaRebalanceada}.
  */
 export function aplicarMetaComRateioDeGap<T extends MetaRow>(
