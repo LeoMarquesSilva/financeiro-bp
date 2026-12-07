@@ -59,6 +59,7 @@ import {
   isMesAtual,
   mesExibicaoGraficoComparativo,
   completarMesesAno,
+  metaDoPeriodo,
   type ReceitaGraficoMesOptions,
 } from '../utils/receitaMes'
 import { valorExibicaoEvolucao, aplicarSelecaoGrupos, type SelecaoGruposPorMes } from '../utils/receitaInadimplenciaCalc'
@@ -282,7 +283,12 @@ function buildAreaGapData(
       ? rowsComDados
       : rows.filter((r) => mesesSelecionados.has(r.mes))
   const escopoMeta = baseEscopo.filter((r) => r.meta > 0)
-  const metaTotalEscopo = escopoMeta.reduce((s, r) => s + r.meta, 0)
+  // Não somar as metas ajustadas: a falta de um mês do período entraria duas vezes.
+  const metaTotalEscopo = metaDoPeriodo(
+    rows,
+    escopoMeta.map((r) => r.mes),
+    ano,
+  )
   const metaAnual = rows.filter((r) => r.metaBase > 0).reduce((s, r) => s + r.metaBase, 0)
   const recebidoPorArea = buildRecebidoPorAreaMap(
     rows,
@@ -1142,17 +1148,24 @@ export function ReceitaComparativoChart({
 
   const totais = useMemo(
     () => ({
-      meta: rowsComDados.reduce((s, r) => s + r.meta, 0),
+      // Meta do período sem contar duas vezes a falta dos meses fechados (jun–dez = R$ 10 mi).
+      meta: metaDoPeriodo(
+        rowsGrafico,
+        rowsComDados.filter((r) => r.meta > 0).map((r) => r.mes),
+        ano,
+      ),
+      recebidoComMeta: rowsComDados.filter((r) => r.meta > 0).reduce((s, r) => s + r.recebido, 0),
       metaBase: rowsGrafico.filter((r) => r.metaBase > 0).reduce((s, r) => s + r.metaBase, 0),
       projetadoBaseAbril: rowsComDados.reduce((s, r) => s + r.projetadoBaseAbril, 0),
       projetadoReal: rowsComDados.reduce((s, r) => s + r.projetadoReal, 0),
       recebido: rowsComDados.reduce((s, r) => s + r.recebido, 0),
       previsto: rowsGrafico.reduce((s, r) => s + r.previsto, 0),
     }),
-    [rowsGrafico, rowsComDados],
+    [rowsGrafico, rowsComDados, ano],
   )
 
-  const pctTotal = pctMeta(totais.recebido, totais.meta)
+  // % da meta só com o recebido dos meses que têm meta (jan–mai não entram).
+  const pctTotal = pctMeta(totais.recebidoComMeta, totais.meta)
 
   const areaGapRecebidoOficial = useMemo(() => {
     if (areaMesesSelecionados == null) {
