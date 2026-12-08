@@ -25,10 +25,8 @@ import { toast } from 'sonner'
 import { ElementCopyButton } from '@/shared/components/ElementCopyButton'
 import { copyInadimplenciaKpiPackToClipboard } from '@/shared/utils/copyChartImage'
 import {
-  aplicarSelecaoGruposPeriodo,
-  aplicarSelecaoGrupos,
   calcularIncluidosEfetivosPeriodo,
-  normalizarEvolucaoCalculada,
+  montarDashboardInadimplenciaPeriodo,
   previstoMesEvolucao,
   valorExibicaoEvolucao,
   type SelecaoGruposPorMes,
@@ -229,14 +227,14 @@ export function ReceitaInadimplenciaSection({ ano }: Props) {
 
   const dashboardConsolidado = useMemo(() => {
     if (!data || data.mes_fim <= 0) return null
-    const comGrupos = aplicarSelecaoGrupos(data, gruposPorMes, selecaoPorMes)
-    const comCalculo = normalizarEvolucaoCalculada(comGrupos)
-    const comPeriodo = aplicarSelecaoGruposPeriodo(comCalculo, gruposPeriodo, incluidosEfetivos)
-    if (comGrupos.evolucao.some((m) => m.ajustado) && !comPeriodo.clientes_ajustado) {
-      return { ...comPeriodo, clientes_ajustado: true }
-    }
-    return comPeriodo
-  }, [data, gruposPorMes, selecaoPorMes, gruposPeriodo, incluidosEfetivos])
+    return montarDashboardInadimplenciaPeriodo(
+      data,
+      gruposPeriodo,
+      gruposPorMes,
+      selecaoPorMes,
+      gruposIncluidos,
+    )
+  }, [data, gruposPorMes, selecaoPorMes, gruposPeriodo, gruposIncluidos])
 
   const mesesPeriodo = useMemo(() => {
     if (mesFim < mesInicio) return []

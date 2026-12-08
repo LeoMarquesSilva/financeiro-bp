@@ -37,7 +37,9 @@ import { buildApresentacaoMarketing } from '../utils/apresentacaoMarketing'
 import { buildMarketingPautas } from '@/features/operacoes-legais/marketing/marketingPautas'
 import { buildApresentacaoFinanceiroOps } from '../utils/apresentacaoFinanceiroOps'
 import { fetchApresentacaoLideranca } from '../utils/apresentacaoLideranca'
-import { buildApresentacaoBonus } from '../utils/apresentacaoBonus'
+import { buildApresentacaoBonus, periodoInadimplenciaBonus } from '../utils/apresentacaoBonus'
+import { mesMaxDisponivelInadimplencia } from '@/features/receita/constants'
+import { receitaInadimplenciaService } from '@/features/receita/services/receitaInadimplenciaService'
 import { instagramService } from '@/features/operacoes-legais/marketing/instagramService'
 import { cobrancaService } from '@/features/cobranca/services/cobrancaService'
 
@@ -143,6 +145,31 @@ export function useApresentacaoMatrix(
     queryFn: () => eficienciaService.fetchNpsKpi(ano),
     enabled,
     staleTime: 5 * 60 * 1000,
+  })
+
+  /** Bônus: Resultado % do período (mesma conta do card da seção Inadimplência). */
+  const bonusInadPeriodo = periodoInadimplenciaBonus(
+    bonusMesInicio,
+    bonusMesFim,
+    mesMaxDisponivelInadimplencia(ano),
+  )
+  const bonusInadQuery = useQuery({
+    queryKey: [
+      'eficiencia',
+      'apresentacao-bonus-inadimplencia',
+      ano,
+      bonusInadPeriodo?.mesInicio ?? 0,
+      bonusInadPeriodo?.mesFim ?? 0,
+    ] as const,
+    queryFn: () =>
+      receitaInadimplenciaService.fetchDashboardPeriodoComSelecoes(
+        ano,
+        bonusInadPeriodo!.mesInicio,
+        bonusInadPeriodo!.mesFim,
+      ),
+    enabled: enabled && bonusInadPeriodo != null,
+    staleTime: 60_000,
+    retry: 1,
   })
 
   /** Mesmo cache da aba Ops Legais — ClickUp uma vez por ano. */
@@ -349,6 +376,7 @@ export function useApresentacaoMatrix(
           bonusMesInicio,
           bonusMesFim,
           npsQuery.data?.nps ?? null,
+          bonusInadQuery.data?.pct_periodo ?? null,
         )
       : null
 
@@ -358,7 +386,8 @@ export function useApresentacaoMatrix(
       financeiroQuery.isLoading ||
       financeiroQuery.isPending ||
       npsQuery.isLoading ||
-      npsQuery.isPending)
+      npsQuery.isPending ||
+      (bonusInadPeriodo != null && bonusInadQuery.isPending))
 
   const rows: ApresentacaoMatrixRow[] = APRESENTACAO_KPIS.map((kpi) => {
     const metaLabel =

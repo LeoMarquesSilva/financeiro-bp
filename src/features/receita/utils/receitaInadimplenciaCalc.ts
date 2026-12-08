@@ -246,3 +246,31 @@ export function aplicarSelecaoGruposPeriodo(
     incluidos,
   )
 }
+
+/**
+ * Cards "Resultado R$ / Resultado %" do período com as seleções de grupos salvas
+ * (mensais e do período). Mesma conta da seção Inadimplência e do Programa de Bônus.
+ */
+export function montarDashboardInadimplenciaPeriodo(
+  data: ReceitaInadimplenciaDashboard,
+  gruposPeriodo: ReceitaInadimplenciaGrupoPeriodo[] | null,
+  gruposPorMes: Record<number, ReceitaInadimplenciaGrupoMes[]>,
+  selecaoPorMes: SelecaoGruposPorMes,
+  gruposIncluidos: Set<string> | null,
+): ReceitaInadimplenciaDashboard {
+  const incluidos = calcularIncluidosEfetivosPeriodo(
+    data.mes_inicio,
+    data.mes_fim,
+    gruposPeriodo,
+    gruposPorMes,
+    selecaoPorMes,
+    gruposIncluidos,
+  )
+  const comGrupos = aplicarSelecaoGrupos(data, gruposPorMes, selecaoPorMes)
+  const comCalculo = normalizarEvolucaoCalculada(comGrupos)
+  const comPeriodo = aplicarSelecaoGruposPeriodo(comCalculo, gruposPeriodo, incluidos)
+  if (comGrupos.evolucao.some((m) => m.ajustado) && !comPeriodo.clientes_ajustado) {
+    return { ...comPeriodo, clientes_ajustado: true }
+  }
+  return comPeriodo
+}

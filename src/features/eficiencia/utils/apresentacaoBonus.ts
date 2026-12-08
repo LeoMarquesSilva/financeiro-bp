@@ -18,10 +18,7 @@ import {
   type ApresentacaoCell,
 } from './apresentacaoMatrix'
 import { calcularAtingimentoMetaKpi } from '@/features/receita/utils/receitaAcumuladoChart'
-import {
-  cellApresentacaoIndiceInadimplencia,
-  type ApresentacaoFinanceiroBundle,
-} from './apresentacaoFinanceiro'
+import type { ApresentacaoFinanceiroBundle } from './apresentacaoFinanceiro'
 import { atingiuMetaKpi } from './overviewKpiMeta'
 
 export type BonusDirecao = 'maior' | 'menor'
@@ -216,8 +213,24 @@ function receitaBonusPct(
 }
 
 /**
+ * Período da inadimplência no bônus: o filtro do Bloco, cortado no último mês com
+ * inadimplência disponível (o mês corrente ainda não fechou). null = nada a mostrar.
+ */
+export function periodoInadimplenciaBonus(
+  mesInicio: number,
+  mesFim: number,
+  mesMaxDisponivel: number,
+): { mesInicio: number; mesFim: number } | null {
+  const ini = Math.min(mesInicio, mesFim)
+  const fim = Math.min(Math.max(mesInicio, mesFim), mesMaxDisponivel)
+  return fim >= ini && fim > 0 ? { mesInicio: ini, mesFim: fim } : null
+}
+
+/**
  * Monta o Programa de Bônus consolidado no período (visão escritório).
  * NPS vem da pesquisa única do OrqestrAI (não tem série mensal).
+ * Inadimplência = card "Resultado %" do período na seção Inadimplência
+ * (saldo do período ÷ previsto do período, com as seleções de grupos salvas).
  */
 export function buildApresentacaoBonus(
   overview: EficienciaOverview | null | undefined,
@@ -226,18 +239,13 @@ export function buildApresentacaoBonus(
   mesInicio: number,
   mesFim: number,
   npsScore: number | null = null,
+  inadimplenciaPeriodoPct: number | null = null,
 ): ApresentacaoBonusData {
   const meses = mesesRangeBonus(mesInicio, mesFim)
   const mesFiltro: MesFiltroEficiencia = meses
   const periodoLabel = labelPeriodoBonus(mesInicio, mesFim, ano)
 
   const receitaPct = receitaBonusPct(financeiro, ano, meses)
-  const inadCell = cellApresentacaoIndiceInadimplencia(
-    '__consolidado__',
-    financeiro,
-    mesFiltro,
-    ano,
-  )
 
   const kpi = (id: Parameters<typeof cellApresentacaoKpi>[0]) =>
     cellApresentacaoKpi(id, overview, '__consolidado__', mesFiltro, ano)
@@ -254,7 +262,7 @@ export function buildApresentacaoBonus(
       'inadimplencia',
       'Inadimplência',
       EFICIENCIA_META_INDICE_INADIMPLENCIA,
-      inadCell.value,
+      inadimplenciaPeriodoPct,
       'menor',
     ),
     rowFromValue(

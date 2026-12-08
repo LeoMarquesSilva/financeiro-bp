@@ -1,4 +1,8 @@
 import { supabase } from '@/lib/supabaseClient'
+import {
+  montarDashboardInadimplenciaPeriodo,
+  type SelecaoGruposPorMes,
+} from '../utils/receitaInadimplenciaCalc'
 import type {
   ReceitaInadimplenciaClienteDepartamentoPeriodo,
   ReceitaInadimplenciaClientePeriodo,
@@ -73,6 +77,50 @@ export const receitaInadimplenciaService = {
     )
     if (error) throw error
     return parseDashboard(data)
+  },
+
+  /**
+   * Dashboard do período já com as seleções de grupos salvas — os mesmos números dos cards
+   * "Resultado R$ / Resultado %" da seção Inadimplência (sem filtro de área).
+   */
+  async fetchDashboardPeriodoComSelecoes(
+    ano: number,
+    mesInicio: number,
+    mesFim: number,
+  ): Promise<ReceitaInadimplenciaDashboard> {
+    const data = await this.fetchDashboard({ ano, mesInicio, mesFim })
+    if (data.mes_fim <= 0) return data
+
+    let gruposPeriodo: ReceitaInadimplenciaGrupoPeriodo[] | null = null
+    let gruposIncluidos: Set<string> | null = null
+    const gruposPorMes: Record<number, ReceitaInadimplenciaGrupoMes[]> = {}
+    const selecaoPorMes: SelecaoGruposPorMes = {}
+    try {
+      const [selecoesMensais, gruposPeriodoSalvos, gruposPeriodoData] = await Promise.all([
+        this.fetchSelecoesMesPeriodo(data.ano, data.mes_inicio, data.mes_fim),
+        this.fetchSelecaoPeriodo(data.ano, data.mes_inicio, data.mes_fim),
+        this.fetchGruposPeriodo(data.ano, data.mes_inicio, data.mes_fim),
+      ])
+      await Promise.all(
+        selecoesMensais.map(async ({ mes, grupos_incluidos }) => {
+          gruposPorMes[mes] = await this.fetchGruposMes(data.ano, mes)
+          selecaoPorMes[mes] = new Set(grupos_incluidos)
+        }),
+      )
+      gruposPeriodo = gruposPeriodoData
+      if (gruposPeriodoSalvos) gruposIncluidos = new Set(gruposPeriodoSalvos)
+    } catch {
+      // Igual à seção: sem tabela de seleção / falha, fica o cálculo do servidor.
+      return montarDashboardInadimplenciaPeriodo(data, null, {}, {}, null)
+    }
+
+    return montarDashboardInadimplenciaPeriodo(
+      data,
+      gruposPeriodo,
+      gruposPorMes,
+      selecaoPorMes,
+      gruposIncluidos,
+    )
   },
 
   async fetchFechamentoMes(ano: number, mes: number): Promise<ReceitaInadimplenciaFechamentoMes> {
