@@ -24,9 +24,11 @@ import { formatCurrency, formatDate, formatPercent } from '@/shared/utils/format
 import { useDebounce } from '@/shared/hooks/useDebounce'
 import { mesNome } from '../constants'
 import { receitaService } from '../services/receitaService'
+import { departamentoNormKey } from '../utils/receitaColunasChart'
 import type { ReceitaDinheiroNovoItemRow } from '../types/receita.types'
 import {
   areasDoContrato,
+  chaveReceitaNova,
   tipoDinheiroNovo,
   tipoDinheiroNovoInfo,
   valorContratoAteMes,
@@ -45,7 +47,10 @@ type Props = {
   base: DinheiroNovoBase
   ponto: DinheiroNovoPonto
   visaoInicial: DinheiroNovoVisao
-  /** Contratos dos tipos visíveis no gráfico, na mesma base. */
+  /** Área escolhida no gráfico (chave normalizada); null = todas. Os títulos são filtrados por ela. */
+  areaKey?: string | null
+  areaLabel?: string | null
+  /** Contratos dos tipos visíveis no gráfico, na mesma base (já recortados pela área, se houver). */
   contratos: DinheiroNovoContrato[]
   tiposVisiveis: ReadonlySet<DinheiroNovoTipoKey>
 }
@@ -57,7 +62,11 @@ type GrupoMes = {
   /** Valor por área (departamento do título), da maior para a menor. */
   porArea: Map<string, number>
   titulos: number
-  /** Mês em que o cliente entrou (1º contrato com valor na base). */
+  /** Receitas novas do cliente que entraram no mês. */
+  receitas: number
+  /** Cliente antigo: entrou por série parcelada de êxito/spot, não por ser cliente novo. */
+  antigo: boolean
+  /** Mês em que o cliente novo entrou (1ª receita nova com valor na base). */
   entrada: number | null
 }
 
@@ -154,6 +163,8 @@ export function ReceitaDinheiroNovoDetalheSheet({
   visaoInicial,
   contratos,
   tiposVisiveis,
+  areaKey = null,
+  areaLabel = null,
 }: Props) {
   const mes = ponto.mes
   const mesTexto = mesNome(mes)
@@ -169,9 +180,9 @@ export function ReceitaDinheiroNovoDetalheSheet({
     enabled: open,
   })
 
-  /** Só os contratos (cliente × tipo) que entraram neste mês — a 1ª parcela da barra. */
+  /** Só as receitas novas que entraram neste mês — a 1ª parcela da barra. */
   const entraramNoMes = useMemo(
-    () => new Set(contratos.filter((c) => c.mesEntrada === mes).map((c) => `${c.grupo}\u0000${c.tipo}`)),
+    () => new Set(contratos.filter((c) => c.mesEntrada === mes).map((c) => c.id)),
     [contratos, mes],
   )
 
@@ -179,14 +190,16 @@ export function ReceitaDinheiroNovoDetalheSheet({
     () =>
       ((data ?? []) as ReceitaDinheiroNovoItemRow[]).filter((i) => {
         const tipo = tipoDinheiroNovo(i.plano_contas)
-        return tiposVisiveis.has(tipo) && entraramNoMes.has(`${i.grupo}\u0000${tipo}`)
+        if (areaKey && departamentoNormKey(i.departamento) !== areaKey) return false
+        return tiposVisiveis.has(tipo) && entraramNoMes.has(chaveReceitaNova(i))
       }),
-    [data, tiposVisiveis, entraramNoMes],
+    [data, tiposVisiveis, entraramNoMes, areaKey],
   )
 
   const entradaPorGrupo = useMemo(() => {
     const out = new Map<string, number>()
     for (const c of contratos) {
+      if (c.origem !== 'cliente_novo') continue
       const atual = out.get(c.grupo)
       if (atual == null || c.mesEntrada < atual) out.set(c.grupo, c.mesEntrada)
     }
@@ -194,7 +207,7 @@ export function ReceitaDinheiroNovoDetalheSheet({
   }, [contratos])
 
   const grupos = useMemo((): GrupoMes[] => {
-    const porGrupo = new Map<string, GrupoMes & { ciTitulos: Set<number> }>()
+    const porGrupo = new Map<string, GrupoMes & { ciTitulos: Set<number>; ids: Set<string> }>()
     for (const i of itens) {
       const g =
         porGrupo.get(i.grupo) ??
@@ -204,20 +217,37 @@ export function ReceitaDinheiroNovoDetalheSheet({
           porTipo: new Map<DinheiroNovoTipoKey, number>(),
           porArea: new Map<string, number>(),
           titulos: 0,
+          receitas: 0,
+          antigo: false,
           entrada: entradaPorGrupo.get(i.grupo) ?? null,
           ciTitulos: new Set<number>(),
+          ids: new Set<string>(),
         }
       const tipo = tipoDinheiroNovo(i.plano_contas)
       g.total += i.valor
       g.porTipo.set(tipo, (g.porTipo.get(tipo) ?? 0) + i.valor)
       g.porArea.set(i.departamento, (g.porArea.get(i.departamento) ?? 0) + i.valor)
       g.ciTitulos.add(i.ci_titulo)
+      g.ids.add(chaveReceitaNova(i))
+      if (i.origem === 'cliente_antigo') g.antigo = true
       porGrupo.set(i.grupo, g)
     }
     return [...porGrupo.values()]
-      .map(({ ciTitulos, ...g }) => ({ ...g, titulos: ciTitulos.size }))
+      .map(({ ciTitulos, ids, ...g }) => ({ ...g, titulos: ciTitulos.size, receitas: ids.size }))
       .sort((a, b) => b.total - a.total)
   }, [itens, entradaPorGrupo])
+
+  /** Receitas novas do mês (1ª parcela), para a soma por tipo do rodapé. */
+  const receitasDoMes = useMemo(() => {
+    const out = new Map<string, { grupo: string; tipo: DinheiroNovoTipoKey; valor: number }>()
+    for (const i of itens) {
+      const id = chaveReceitaNova(i)
+      const atual = out.get(id) ?? { grupo: i.grupo, tipo: tipoDinheiroNovo(i.plano_contas), valor: 0 }
+      atual.valor += i.valor
+      out.set(id, atual)
+    }
+    return [...out.values()]
+  }, [itens])
 
   const gruposFiltrados = useMemo(
     () => (buscaDebounced ? grupos.filter((g) => normalizar(g.grupo).includes(buscaDebounced)) : grupos),
@@ -300,8 +330,9 @@ export function ReceitaDinheiroNovoDetalheSheet({
       const clientes = grupos.map((g) => ({
         'Cliente / grupo': g.grupo,
         Áreas: textoAreas([...g.porArea.entries()].map(([area, valor]) => ({ area, valor }))),
-        'Cliente desde': g.entrada ? mesNome(g.entrada) : '',
-        'Cliente novo no mês': g.entrada === mes ? 'Sim' : 'Não (tipo novo)',
+        Origem: g.antigo ? 'Cliente antigo (acordo parcelado)' : 'Cliente novo',
+        'Cliente desde': g.antigo ? '' : g.entrada ? mesNome(g.entrada) : '',
+        'Cliente novo no mês': g.antigo ? 'Não' : g.entrada === mes ? 'Sim' : 'Não (tipo novo)',
         ...Object.fromEntries(
           [...tiposVisiveis].map((t) => [`${tipoDinheiroNovoInfo(t).label} (R$)`, g.porTipo.get(t) ?? 0]),
         ),
@@ -324,6 +355,7 @@ export function ReceitaDinheiroNovoDetalheSheet({
       }))
       const linhasContratos = contratosAteMes.map((c) => ({
         'Cliente / grupo': c.grupo,
+        Origem: c.origem === 'cliente_antigo' ? 'Cliente antigo (acordo parcelado)' : 'Cliente novo',
         Áreas: textoAreas(areasDoContrato(c, mes)),
         Tipo: tipoDinheiroNovoInfo(c.tipo).label,
         Entrada: mesNome(c.mesEntrada),
@@ -332,7 +364,8 @@ export function ReceitaDinheiroNovoDetalheSheet({
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(clientes), 'Entraram no mês')
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhasItens), 'Títulos 1ª parcela')
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhasContratos), `Receitas até ${mesTexto}`.slice(0, 31))
-      XLSX.writeFile(wb, `dinheiro-novo-${base}-${ano}-${String(mes).padStart(2, '0')}.xlsx`)
+      const sufixoArea = areaKey ? `-${areaKey}` : ''
+      XLSX.writeFile(wb, `dinheiro-novo-${base}-${ano}-${String(mes).padStart(2, '0')}${sufixoArea}.xlsx`)
     } finally {
       setExportando(false)
     }
@@ -367,9 +400,10 @@ export function ReceitaDinheiroNovoDetalheSheet({
                 <div className="min-w-0">
                   <SheetTitle className="text-base font-semibold text-white">
                     Dinheiro novo · {mesTexto} {ano}
+                    {areaLabel ? ` · ${areaLabel}` : ''}
                   </SheetTitle>
                   <SheetDescription className="mt-1 text-xs text-slate-300">
-                    {baseVerbo} · clientes cujo 1º título de honorário é de {ano}
+                    {baseVerbo} · clientes novos de {ano} e acordos parcelados de clientes antigos
                   </SheetDescription>
                 </div>
               </div>
@@ -531,7 +565,11 @@ export function ReceitaDinheiroNovoDetalheSheet({
                               </span>
                             </div>
                             <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                              {g.entrada === mes ? (
+                              {g.antigo ? (
+                                <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                  Cliente antigo · acordo parcelado
+                                </span>
+                              ) : g.entrada === mes ? (
                                 <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
                                   Entrou em {mesTexto.toLowerCase()}
                                 </span>
@@ -546,7 +584,7 @@ export function ReceitaDinheiroNovoDetalheSheet({
                                   <TipoChip key={tipo} tipo={tipo} valor={g.porTipo.size > 1 ? valor : undefined} />
                                 ))}
                               <span className="text-[11px] text-slate-400">
-                                · {g.porTipo.size > 1 && `${g.porTipo.size} receitas novas · `}
+                                · {g.receitas > 1 && `${g.receitas} receitas novas · `}
                                 {g.titulos} {g.titulos === 1 ? 'título' : 'títulos'}
                               </span>
                             </div>
@@ -645,8 +683,15 @@ export function ReceitaDinheiroNovoDetalheSheet({
                     </thead>
                     <tbody>
                       {contratosAteMesFiltrados.map((c) => (
-                        <tr key={`${c.grupo}-${c.tipo}`} className="border-t border-slate-100 hover:bg-slate-50/80">
-                          <td className="px-3 py-2 text-slate-800">{c.grupo}</td>
+                        <tr key={c.id} className="border-t border-slate-100 hover:bg-slate-50/80">
+                          <td className="px-3 py-2 text-slate-800">
+                            {c.grupo}
+                            {c.origem === 'cliente_antigo' && (
+                              <p className="mt-0.5 text-[10px] font-medium text-indigo-700">
+                                Cliente antigo · acordo parcelado
+                              </p>
+                            )}
+                          </td>
                           <td className="px-3 py-2">
                             <TipoChip tipo={c.tipo} />
                             <p className="mt-1 text-[11px] text-slate-500">{textoAreas(areasDoContrato(c, mes))}</p>
@@ -674,9 +719,10 @@ export function ReceitaDinheiroNovoDetalheSheet({
           {visao === 'mes' && !grupoSelecionado && !isLoading && gruposFiltrados.length > 0 && (
             <div className="shrink-0 border-t border-slate-200 bg-slate-50 px-6 py-3">
               <SomaPorTipo
-                linhas={gruposFiltrados.flatMap((g) =>
-                  [...g.porTipo.entries()].map(([tipo, valor]) => ({ tipo, valor })),
-                )}
+                linhas={(() => {
+                  const nomes = new Set(gruposFiltrados.map((g) => g.grupo))
+                  return receitasDoMes.filter((r) => nomes.has(r.grupo))
+                })()}
               />
               <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-semibold text-slate-800">
                 <span>

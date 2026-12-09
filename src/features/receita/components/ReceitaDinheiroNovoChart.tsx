@@ -29,16 +29,22 @@ import {
 import { receitaService } from '../services/receitaService'
 import type { ReceitaDepartamentoCoresConfig, ReceitaDinheiroNovoRow } from '../types/receita.types'
 import { formatColunaLabel } from '../utils/receitaColunasChart'
+import {
+  buildReceitaMetaAreaSlices,
+  resolveDepartamentoAreaColor,
+} from '../utils/departamentoAreaCores'
 import { chartLabelBoxHeight } from '../utils/chartLabelPlacement'
 import {
   DINHEIRO_NOVO_TIPOS,
   buildDinheiroNovoChartData,
+  areasComDinheiroNovo,
   areasDoContrato,
   buildDinheiroNovoAreaSlices,
   buildDinheiroNovoContratos,
   dominioFaixa,
   novosAreaKey,
   novosKey,
+  restringirContratosArea,
   resumoDinheiroNovo,
   type DinheiroNovoBase,
   type DinheiroNovoPonto,
@@ -406,6 +412,8 @@ export function ReceitaDinheiroNovoChart({
 }: Props) {
   const [base, setBase] = useState<DinheiroNovoBase>('recebido')
   const [quebra, setQuebra] = useState<Quebra>('tipo')
+  /** Área escolhida nos botões (chave normalizada, ex.: `insolvencia`); null = todas. */
+  const [areaSelecionada, setAreaSelecionada] = useState<string | null>(null)
   const [tiposVisiveis, setTiposVisiveis] = useState<Set<DinheiroNovoTipoKey>>(
     () => new Set(DINHEIRO_NOVO_TIPOS.map((t) => t.key)),
   )
@@ -420,7 +428,30 @@ export function ReceitaDinheiroNovoChart({
   })
   const rows: ReceitaDinheiroNovoRow[] = data ?? []
 
-  const contratos = useMemo(() => buildDinheiroNovoContratos(rows, base), [rows, base])
+  const contratosTodos = useMemo(() => buildDinheiroNovoContratos(rows, base), [rows, base])
+
+  /** Botões de área: as 5 áreas da meta (como no Recebido por área) e, depois, outras com valor. */
+  const areasBotoes = useMemo(() => {
+    const meta = buildReceitaMetaAreaSlices(departamentoCores).map((a) => ({
+      key: a.key,
+      label: a.label,
+      color: a.color,
+    }))
+    const chavesMeta = new Set(meta.map((a) => a.key))
+    const extras = areasComDinheiroNovo(contratosTodos)
+      .filter((a) => !chavesMeta.has(a.key) && a.key !== 'sem_departamento')
+      .map((a) => ({ key: a.key, label: a.nome, color: resolveDepartamentoAreaColor(a.key, departamentoCores) }))
+    return [...meta, ...extras]
+  }, [contratosTodos, departamentoCores])
+  const areaAtual = areasBotoes.find((a) => a.key === areaSelecionada) ?? null
+
+  /** Com área escolhida, cada receita entra só com a parte daquela área. */
+  const contratos = useMemo(
+    () => (areaSelecionada ? restringirContratosArea(contratosTodos, areaSelecionada) : contratosTodos),
+    [contratosTodos, areaSelecionada],
+  )
+  /** Com uma área escolhida, as barras só fazem sentido por tipo. */
+  const quebraEfetiva: Quebra = areaSelecionada ? 'tipo' : quebra
 
   /** Tipos que têm contrato na base escolhida (os demais nem aparecem na legenda). */
   const tiposComDados = useMemo(
@@ -459,7 +490,7 @@ export function ReceitaDinheiroNovoChart({
 
   /** Fatias das barras: por tipo (cor fixa do tipo) ou por área (cor da área na Receita). */
   const segmentos: Segmento[] =
-    quebra === 'tipo'
+    quebraEfetiva === 'tipo'
       ? tiposNoGrafico.map((t) => ({ key: t.key, label: t.label, color: t.color, novos: novosKey(t.key) }))
       : areaSlices.map((a) => ({
           key: a.dataKey,
@@ -549,10 +580,13 @@ export function ReceitaDinheiroNovoChart({
             <HandCoins className="h-4 w-4" aria-hidden />
           </span>
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Dinheiro novo</h2>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Dinheiro novo{areaAtual ? ` · ${areaAtual.label}` : ''}
+            </h2>
             <p className="text-xs text-slate-500">
-              Clientes cujo 1º título de honorário (sem sucumbência) é de {ano} · barra: 1ª parcela no mês de entrada ·
-              acumulado: com as parcelas seguintes ({BASE_TEXTO[base].curta})
+              Clientes com 1º título de honorário em {ano} (sem sucumbência) e acordos parcelados de êxito/spot de
+              clientes antigos · barra: 1ª parcela no mês de entrada · acumulado: com as parcelas seguintes
+              {` (${BASE_TEXTO[base].curta})`}
             </p>
           </div>
         </div>
@@ -597,10 +631,12 @@ export function ReceitaDinheiroNovoChart({
               key={q}
               type="button"
               onClick={() => setQuebra(q)}
-              aria-pressed={quebra === q}
+              disabled={q === 'area' && !!areaSelecionada}
+              title={q === 'area' && areaSelecionada ? 'Com uma área escolhida, as barras ficam por tipo' : undefined}
+              aria-pressed={quebraEfetiva === q}
               className={cn(
-                'rounded-full px-3 py-1 text-[11px] font-medium transition-all',
-                quebra === q
+                'rounded-full px-3 py-1 text-[11px] font-medium transition-all disabled:cursor-not-allowed disabled:opacity-40',
+                quebraEfetiva === q
                   ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
                   : 'text-slate-500 hover:text-slate-800',
               )}
@@ -609,6 +645,34 @@ export function ReceitaDinheiroNovoChart({
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center justify-center gap-2" role="group" aria-label="Área">
+        <span className="text-[11px] font-medium text-slate-500">Área:</span>
+        {areasBotoes.map((area) => {
+          const ativo = areaSelecionada === area.key
+          return (
+            <button
+              key={area.key}
+              type="button"
+              onClick={() => setAreaSelecionada((atual) => (atual === area.key ? null : area.key))}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all',
+                ativo
+                  ? 'border-transparent text-white shadow-sm'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300',
+              )}
+              style={ativo ? { backgroundColor: area.color } : undefined}
+              aria-pressed={ativo}
+            >
+              <span
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: ativo ? '#fff' : area.color }}
+              />
+              {area.label}
+            </button>
+          )
+        })}
       </div>
 
       <div ref={chartExportRef} className="flex flex-col">
@@ -716,14 +780,14 @@ export function ReceitaDinheiroNovoChart({
                 reverseDirection={{ x: true, y: true }}
                 offset={12}
                 content={
-                  <DinheiroNovoTooltip ano={ano} base={base} quebra={quebra} segmentos={segmentos} />
+                  <DinheiroNovoTooltip ano={ano} base={base} quebra={quebraEfetiva} segmentos={segmentos} />
                 }
                 cursor={{ fill: 'rgba(148,163,184,0.1)' }}
               />
 
               {segmentos.map((seg) => (
                 <Bar
-                  key={`${quebra}-${seg.key}`}
+                  key={`${quebraEfetiva}-${seg.key}`}
                   dataKey={seg.key}
                   name={seg.label}
                   yAxisId="valor"
@@ -764,7 +828,7 @@ export function ReceitaDinheiroNovoChart({
         </p>
 
         <div data-chart-legend className="mt-3 flex flex-wrap items-center justify-center gap-2">
-          {quebra === 'tipo'
+          {quebraEfetiva === 'tipo'
             ? tiposComDados.map((t) => {
                 const on = tiposVisiveis.has(t.key)
                 return (
@@ -823,7 +887,7 @@ export function ReceitaDinheiroNovoChart({
         </div>
       </div>
 
-        {quebra === 'area' && (
+        {quebraEfetiva === 'area' && (
           <div
             className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-slate-500"
             data-chart-export-ignore
@@ -870,8 +934,15 @@ export function ReceitaDinheiroNovoChart({
                 {contratosVisiveis.map((c) => {
                   const tipo = DINHEIRO_NOVO_TIPOS.find((t) => t.key === c.tipo)
                   return (
-                    <tr key={`${c.grupo}-${c.tipo}`} className="border-t border-slate-50">
-                      <td className="px-3 py-1.5 text-slate-800">{c.grupo}</td>
+                    <tr key={c.id} className="border-t border-slate-50">
+                      <td className="px-3 py-1.5 text-slate-800">
+                        {c.grupo}
+                        {c.origem === 'cliente_antigo' && (
+                          <span className="ml-1.5 text-[10px] font-medium text-indigo-700">
+                            cliente antigo · acordo parcelado
+                          </span>
+                        )}
+                      </td>
                       <td className="px-3 py-1.5 text-slate-600">
                         <span className="inline-flex items-center gap-1.5">
                           <span
@@ -915,6 +986,8 @@ export function ReceitaDinheiroNovoChart({
           visaoInicial={detalhe.visao}
           contratos={contratosVisiveis}
           tiposVisiveis={tiposVisiveis}
+          areaKey={areaSelecionada}
+          areaLabel={areaAtual?.label ?? null}
         />
       )}
     </section>

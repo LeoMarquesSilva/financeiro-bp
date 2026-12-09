@@ -190,6 +190,8 @@ export const receitaService = {
       mes: Number(row.mes) || 0,
       faturado: Number(row.faturado) || 0,
       recebido: Number(row.recebido) || 0,
+      receita: String(row.receita ?? ''),
+      origem: row.origem === 'cliente_antigo' ? 'cliente_antigo' : 'cliente_novo',
     }))
   },
 
@@ -218,6 +220,8 @@ export const receitaService = {
       data_pagamento: texto(row.data_pagamento),
       situacao_titulo: texto(row.situacao_titulo),
       valor: Number(row.valor) || 0,
+      receita: String(row.receita ?? ''),
+      origem: row.origem === 'cliente_antigo' ? 'cliente_antigo' : 'cliente_novo',
     }))
   },
 
