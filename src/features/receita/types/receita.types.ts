@@ -101,7 +101,16 @@ export type ReceitaDinheiroNovoRow = {
   faturado: number
   /** Recebido líquido com pagamento no mês (base do Recebido). */
   recebido: number
+  /** Chave da receita nova (cliente × tipo; em cliente antigo, cliente × tipo × série). */
+  receita: string
+  origem: ReceitaDinheiroNovoOrigem
 }
+
+/**
+ * De onde vem a receita nova: cliente cujo 1º título é do ano, ou série parcelada de êxito/spot
+ * de cliente antigo iniciada no ano.
+ */
+export type ReceitaDinheiroNovoOrigem = 'cliente_novo' | 'cliente_antigo'
 
 /** Título do mês de um cliente novo (`receita_dinheiro_novo_itens`). */
 export type ReceitaDinheiroNovoItemRow = {
@@ -118,6 +127,8 @@ export type ReceitaDinheiroNovoItemRow = {
   situacao_titulo: string | null
   /** Faturado (valor do item) ou recebido líquido, conforme a base pedida. */
   valor: number
+  receita: string
+  origem: ReceitaDinheiroNovoOrigem
 }
 
 export type ReceitaRecebidoPlanoRow = {

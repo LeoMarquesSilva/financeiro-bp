@@ -1,12 +1,16 @@
 import { RECEITA_DEPARTAMENTO_CORES, mesAbrev } from '../constants'
-import type { ReceitaAreaChartSlice, ReceitaDinheiroNovoRow } from '../types/receita.types'
+import type {
+  ReceitaAreaChartSlice,
+  ReceitaDinheiroNovoOrigem,
+  ReceitaDinheiroNovoRow,
+} from '../types/receita.types'
 import { labelPlanoContas } from './planoContasLabel'
-import { departamentoAreaColor, departamentoDataKey } from './receitaColunasChart'
+import { departamentoAreaColor, departamentoDataKey, departamentoNormKey } from './receitaColunasChart'
 import { isMesFuturo } from './receitaMes'
 
 /**
- * Dinheiro novo: clientes (grupos) cujo 1º título de honorário é do ano — ver
- * `receita_dinheiro_novo`. Cada plano de contas do grupo conta como uma "receita nova" (nome na
+ * Dinheiro novo: clientes (grupos) cujo 1º título de honorário é do ano, mais as séries parceladas
+ * de êxito/spot de clientes antigos iniciadas no ano — ver `receita_dinheiro_novo`. Cada plano de contas do grupo conta como uma "receita nova" (nome na
  * tela; no código ficou `contrato`). Sem base de contratos, só a de recebimentos, não dá para
  * afirmar que é contrato.
  */
@@ -33,7 +37,24 @@ export function tipoDinheiroNovo(planoContas: string): DinheiroNovoTipoKey {
   return DINHEIRO_NOVO_TIPOS.find((t) => t.plano === label)?.key ?? 'advocaticios'
 }
 
+/**
+ * Chave de uma receita nova. Cliente novo: cliente × tipo (planos com grafia diferente do mesmo
+ * tipo viram uma só). Cliente antigo: cada série parcelada é uma receita (chave vinda do banco).
+ */
+export function chaveReceitaNova(row: {
+  grupo: string
+  plano_contas: string
+  receita: string
+  origem: ReceitaDinheiroNovoOrigem
+}): string {
+  if (row.origem === 'cliente_antigo' && row.receita) return row.receita
+  return `${row.grupo}\u0000${tipoDinheiroNovo(row.plano_contas)}`
+}
+
 export type DinheiroNovoContrato = {
+  /** Chave da receita nova (`chaveReceitaNova`). */
+  id: string
+  origem: ReceitaDinheiroNovoOrigem
   grupo: string
   tipo: DinheiroNovoTipoKey
   /** 1º mês do ano com valor na base escolhida. */
@@ -49,7 +70,7 @@ export type DinheiroNovoContrato = {
 
 const VALOR_MINIMO = 0.005
 
-/** Contratos (grupo × tipo) com valor na base; entrada = 1º mês com valor. */
+/** Receitas novas com valor na base; entrada = 1º mês com valor. */
 export function buildDinheiroNovoContratos(
   rows: ReceitaDinheiroNovoRow[],
   base: DinheiroNovoBase,
@@ -57,6 +78,8 @@ export function buildDinheiroNovoContratos(
   const porChave = new Map<
     string,
     {
+      id: string
+      origem: ReceitaDinheiroNovoOrigem
       grupo: string
       tipo: DinheiroNovoTipoKey
       valorPorMes: Map<number, number>
@@ -67,8 +90,10 @@ export function buildDinheiroNovoContratos(
     const valor = base === 'faturado' ? r.faturado : r.recebido
     if (!valor || r.mes < 1 || r.mes > 12) continue
     const tipo = tipoDinheiroNovo(r.plano_contas)
-    const chave = `${r.grupo}\u0000${tipo}`
+    const chave = chaveReceitaNova(r)
     const atual = porChave.get(chave) ?? {
+      id: chave,
+      origem: r.origem,
       grupo: r.grupo,
       tipo,
       valorPorMes: new Map<number, number>(),
@@ -92,6 +117,62 @@ export function buildDinheiroNovoContratos(
     contratos.push({ ...c, mesEntrada, valorEntrada: c.valorPorMes.get(mesEntrada) ?? 0, valorAno })
   }
   return contratos.sort((a, b) => b.valorAno - a.valorAno || a.grupo.localeCompare(b.grupo, 'pt-BR'))
+}
+
+/**
+ * Só a parte de uma área (chave normalizada, ex.: `insolvencia`) de cada receita nova. A receita
+ * dividida entre áreas entra em cada área com a sua parte, e a entrada na área é o 1º mês com
+ * valor nela. Receita sem valor na área sai.
+ */
+export function restringirContratosArea(
+  contratos: DinheiroNovoContrato[],
+  areaKey: string,
+): DinheiroNovoContrato[] {
+  const out: DinheiroNovoContrato[] = []
+  for (const c of contratos) {
+    const valorPorMes = new Map<number, number>()
+    const areaPorMes = new Map<number, Map<string, number>>()
+    for (const [m, areas] of c.areaPorMes) {
+      const daArea = new Map<string, number>()
+      for (const [area, v] of areas) {
+        if (departamentoNormKey(area) === areaKey) daArea.set(area, (daArea.get(area) ?? 0) + v)
+      }
+      if (daArea.size === 0) continue
+      areaPorMes.set(m, daArea)
+      valorPorMes.set(m, [...daArea.values()].reduce((s, v) => s + v, 0))
+    }
+    const mesesComValor = [...valorPorMes.entries()].filter(([, v]) => v > VALOR_MINIMO).map(([m]) => m)
+    if (mesesComValor.length === 0) continue
+    const mesEntrada = Math.min(...mesesComValor)
+    out.push({
+      ...c,
+      valorPorMes,
+      areaPorMes,
+      mesEntrada,
+      valorEntrada: valorPorMes.get(mesEntrada) ?? 0,
+      valorAno: [...valorPorMes.values()].reduce((s, v) => s + v, 0),
+    })
+  }
+  return out
+}
+
+/** Áreas com valor nas receitas novas (chave normalizada → nome como vem do VIOS), da maior para a menor. */
+export function areasComDinheiroNovo(contratos: DinheiroNovoContrato[]): { key: string; nome: string }[] {
+  const tot = new Map<string, { nome: string; valor: number }>()
+  for (const c of contratos) {
+    for (const areas of c.areaPorMes.values()) {
+      for (const [area, v] of areas) {
+        const key = departamentoNormKey(area)
+        const atual = tot.get(key) ?? { nome: area, valor: 0 }
+        atual.valor += v
+        tot.set(key, atual)
+      }
+    }
+  }
+  return [...tot.entries()]
+    .filter(([, a]) => a.valor > VALOR_MINIMO)
+    .sort((a, b) => b[1].valor - a[1].valor)
+    .map(([key, a]) => ({ key, nome: a.nome }))
 }
 
 export type DinheiroNovoPonto = {
