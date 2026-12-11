@@ -1181,7 +1181,7 @@ export function explicarReceitaBruta(i: {
     modo === 'mes'
       ? 'Um mês escolhido: recebido do mês ÷ meta do mês já ajustada com o que faltou nos meses anteriores, como no painel da Receita.'
       : modo === 'meses'
-        ? 'Vários meses (ou Resultado): soma do recebido ÷ soma das metas ajustadas desses meses, de junho em diante.'
+        ? 'Vários meses (ou Resultado): soma do recebido ÷ meta do período (meta original desses meses mais o que faltou nos meses fechados antes deles), de junho em diante.'
         : 'Sem mês escolhido: recebido dos meses com meta que já começaram ÷ meta do ano inteiro (todos os meses com meta). O percentual cresce ao longo do ano.'
   // Só %: reaproveita a conta mês a mês da aba Receita Bruta (cada mês em % da meta da conta).
   const { modo: modoConta, meses: mesesConta } = modoReceitaBrutaConta(i.mesFiltro, i.ano, i.meses)
