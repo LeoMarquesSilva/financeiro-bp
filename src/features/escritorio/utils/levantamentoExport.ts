@@ -65,7 +65,7 @@ const TIPO_POR_CHAVE: Record<string, TipoColuna> = {
 }
 
 /** Texto livre e longo (ex.: síntese do processo): aspas, colchetes e vírgulas são do próprio texto. */
-const CHAVES_TEXTO_LONGO = new Set(['observacoes'])
+const CHAVES_TEXTO_LONGO = new Set(['observacoes', 'sintese'])
 
 /** Limite de caracteres de uma célula do Excel. */
 const EXCEL_MAX_CHARS = 32767
