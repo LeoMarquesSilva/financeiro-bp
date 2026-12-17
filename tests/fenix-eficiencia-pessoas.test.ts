@@ -28,6 +28,7 @@ import {
   type RetencaoFenixCtx,
 } from '../src/features/eficiencia/fenix/eficienciaPessoasFinanceiroFenix.ts'
 import type { FenixExplicacao, FenixLinha } from '../src/shared/fenix/fenix.types.ts'
+import { metaDoPeriodoDaSerie } from '../src/features/receita/utils/receitaMes.ts'
 import type { GestaoVistaMesRow, ReceitaMesRow } from '../src/features/receita/types/receita.types.ts'
 import type { NpsKpi } from '../src/features/eficiencia/utils/npsCalc.ts'
 
@@ -525,7 +526,7 @@ test('Receita Bruta (ano inteiro): recebido jun→hoje ÷ meta do ano inteiro', 
   assert.ok(temRegra(exp, /só percentuais/))
 })
 
-test('Receita Bruta (Gestão a Vista, vários meses): soma recebido ÷ soma da meta ajustada', () => {
+test('Receita Bruta (Gestão a Vista, vários meses): soma recebido ÷ meta do período', () => {
   const rows = receitaRows()
   const meses = gestaoMeses(rows)
   const filtro = [6, 7, 8, 9, 10, 11]
@@ -533,7 +534,7 @@ test('Receita Bruta (Gestão a Vista, vários meses): soma recebido ÷ soma da m
   assert.equal(modo, 'meses')
   const escopo = meses.filter((m) => mesesConta.includes(m.mes))
   const recebido = escopo.reduce((s, m) => s + (m.recebido ?? 0), 0)
-  const meta = escopo.reduce((s, m) => s + (m.meta ?? 0), 0)
+  const meta = metaDoPeriodoDaSerie(escopo, rows, 2026, HOJE)
   const exp = explicarReceitaBrutaPct({
     ano: 2026,
     escopo: 'gestao_vista',
@@ -552,7 +553,8 @@ test('Receita Bruta (Gestão a Vista, vários meses): soma recebido ÷ soma da m
   assert.ok(temRegra(exp, /meta ajustada/))
   assert.ok(temRegra(exp, /sem olhar o filtro de meses/))
   assert.equal(exp.filtros?.find((f) => f.rotulo === 'Meses (fixo)')?.valor, 'Jun–Nov/2026')
-  assert.equal(infos(exp.conta).find((l) => l.rotulo === 'Base: meta ajustada de Jun–Nov/2026')?.valor, '6 meses')
+  assert.ok(temRegra(exp, /O que faltou dentro do período não entra de novo/))
+  assert.equal(infos(exp.conta).find((l) => l.rotulo === 'Base: meta de Jun–Nov/2026')?.valor, '6 meses')
   assert.match(parcelas(exp.conta)[0]?.detalhe ?? '', /90,60% da meta do próprio mês/)
 })
 

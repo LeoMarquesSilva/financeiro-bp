@@ -188,6 +188,30 @@ export function metaDoPeriodo(
 }
 
 /**
+ * Meta de vários meses de uma série mensal (escritório ou área), sem contar duas vezes
+ * o que faltou. Use no lugar de somar a meta ajustada de cada mês da série.
+ *
+ * `serie` traz a meta ajustada de cada mês. Numa área, essa meta é a fatia da área sobre a
+ * meta ajustada do escritório (`rows`). A meta do período é então {@link metaDoPeriodo} do
+ * escritório vezes a mesma fatia. No escritório a fatia é 1.
+ * Ex. 2026, painel de Metas em jun–nov: somava R$ 9,98 mi em vez de R$ 8,57 mi.
+ */
+export function metaDoPeriodoDaSerie(
+  serie: readonly { mes: number; meta: number | null }[],
+  rows: MetaRow[],
+  ano: number,
+  ref = new Date(),
+): number {
+  const comMeta = serie.filter((m) => (m.meta ?? 0) > 0)
+  const somaSerie = comMeta.reduce((s, m) => s + (m.meta ?? 0), 0)
+  if (somaSerie <= 0) return 0
+  const meses = new Set(comMeta.map((m) => m.mes))
+  const somaEscritorio = rows.filter((r) => meses.has(r.mes)).reduce((s, r) => s + r.meta, 0)
+  if (somaEscritorio <= 0) return somaSerie
+  return metaDoPeriodo(rows, meses, ano, ref) * (somaSerie / somaEscritorio)
+}
+
+/**
  * @deprecated Alias legado — use {@link aplicarMetaRebalanceada}.
  */
 export function aplicarMetaComRateioDeGap<T extends MetaRow>(

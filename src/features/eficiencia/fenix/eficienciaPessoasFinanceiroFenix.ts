@@ -1390,7 +1390,7 @@ export function explicarReceitaBrutaPct(c: ReceitaBrutaFenixCtx): FenixExplicaca
     formula =
       c.modo === 'mes'
         ? 'Receita Bruta = Recebido do mês ÷ Meta ajustada do mês × 100'
-        : 'Receita Bruta = Recebido dos meses ÷ Soma da meta ajustada dos meses × 100'
+        : 'Receita Bruta = Recebido dos meses ÷ Meta do período × 100'
     if (c.pct != null && c.recebido != null && c.meta != null && c.meta > 0) {
       const meta = c.meta
       if (c.modo === 'mes') {
@@ -1419,7 +1419,7 @@ export function explicarReceitaBrutaPct(c: ReceitaBrutaFenixCtx): FenixExplicaca
         }
       } else {
         conta.push(
-          info(`Base: meta ajustada de ${periodoConta}`, plural(linhas.length, 'mês', 'meses'), undefined, 'soma da meta de cada mês'),
+          info(`Base: meta de ${periodoConta}`, plural(linhas.length, 'mês', 'meses'), undefined, 'meta original dos meses + o que faltou antes do período'),
           ...linhas.map((m, i) => {
             const parte = pctDaBase(m.recebido ?? 0, meta)
             return {
@@ -1441,7 +1441,10 @@ export function explicarReceitaBrutaPct(c: ReceitaBrutaFenixCtx): FenixExplicaca
     }
     regras.push(REGRA_META_AJUSTADA)
     if (c.modo === 'meses') {
-      regras.push('Soma o recebido e a meta de todos os meses antes de dividir (não é média dos percentuais).')
+      regras.push(
+        'Soma o recebido dos meses e divide pela meta do período (não é média dos percentuais).',
+        'Meta do período: a meta original dos meses mais o que faltou em meses fechados antes do período. O que faltou dentro do período não entra de novo, porque já aparece no recebido menor. Por isso junho a dezembro fecha na meta do ano.',
+      )
     }
     if (c.escopo === 'gestao_vista') {
       regras.push('Gestão a Vista: sempre de junho até o mês atual, sem olhar o filtro de meses. O mês atual entra com o que foi pago até hoje e com a meta do mês inteiro.')
