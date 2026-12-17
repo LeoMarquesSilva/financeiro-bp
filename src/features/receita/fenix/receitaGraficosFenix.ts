@@ -5,6 +5,7 @@
  * está em %, os pontos em R$ do mesmo mês), então os valores da explicação são os da tela.
  * Imports com extensão `.ts` para rodar nos testes com `node --test`.
  */
+import { REGRA_COMPENSACAO } from './dreFenix.ts'
 import type {
   FenixExplicacao,
   FenixFiltro,
@@ -1034,6 +1035,7 @@ function formatVar(v: number | null): string {
 const REGRAS_OPEX = [
   'Base caixa: cada pagamento entra no mês em que foi pago, pelo valor pago.',
   'Mesma regra do painel OPEX: entra todo pagamento de conta a pagar, exceto os grupos Distribuição de lucros, Sócios, Investimentos, Saídas - empréstimos e devoluções, Deduções da receita e Outras receitas operacionais.',
+  REGRA_COMPENSACAO,
   'O % acima da barra é a variação contra o mesmo mês do ano anterior: (atual − anterior) ÷ |anterior| × 100. Despesa subindo aparece em vermelho.',
 ]
 

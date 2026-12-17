@@ -1,7 +1,7 @@
 import { RECEITA_META_INADIMPLENCIA_PCT } from '@/features/receita/constants'
 import { usePlanInadimplencia, usePlanInadimplenciaPeriodo, usePlanOpexDashboard } from '../hooks/usePlanejamento'
 import type { PlanInadimplenciaPeriodoRow, PlanInadimplenciaRow } from '../types'
-import { AREAS_PLANEJAMENTO, MESES_ABREV, soma, variacaoPct, zeros12 } from '../utils/areasPlanejamento'
+import { AREAS_PLANEJAMENTO, MESES_ABREV, rotuloMesesProjetados, soma, variacaoPct, zeros12 } from '../utils/areasPlanejamento'
 import { somarAreas, type BaseAno } from '../utils/planejamentoBase'
 import { fenixValor } from '../fenix/planejamentoFenix'
 import { CarregandoBloco, ErroBloco, PlanKpi, Secao, TabelaMeses, VarPct, moeda, moedaCurta, pct } from './PlanUi'
@@ -17,6 +17,7 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
   const ip26 = usePlanInadimplenciaPeriodo(2026)
   const fechados = Array.from({ length: ultimoMesFechado }, (_, i) => i + 1)
   const rotuloFechado = (MESES_ABREV[ultimoMesFechado - 1] ?? '').toLowerCase()
+  const projetados = rotuloMesesProjetados(ultimoMesFechado)
 
   const serie = (evo: { mes: number; realizado: number; previsto: number }[] | undefined, campo: 'realizado' | 'previsto') => {
     const out = zeros12()
@@ -65,6 +66,7 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
   const blocos = (b: BaseAno) => {
     const areas = somarAreas(b)
     return {
+      comissoes: areas.comissoes.map((v, i) => v + b.comissoesSemArea[i]),
       pessoas: areas.pessoas,
       demais: areas.demais,
       ctrl: b.controladoriaTotal,
@@ -167,11 +169,12 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
 
       <Secao
         titulo="Composição das despesas (regra do DL)"
-        subtitulo="Áreas = pessoas e demais despesas lançadas nas áreas jurídicas; Controladoria = Operações Legais; Estrutura = Facilities, Financeiro, Marketing, RH, TI e Comercial; Outros = sócios, conta corrente de clientes e afins. Sem impostos sobre faturamento. Em 2025, folha reclassificada pela pessoa."
+        subtitulo="Na ordem do DRE. Áreas = pessoas e demais despesas lançadas nas áreas jurídicas; Controladoria = Operações Legais; Estrutura = Facilities, Financeiro, Marketing, RH, TI e Comercial; Outros = sócios, conta corrente de clientes e afins. Sem impostos sobre faturamento. Em 2025, folha reclassificada pela pessoa."
       >
         <TabelaMeses
           ano={2025}
           linhas={[
+            { rotulo: 'Comissões', valores: b25.comissoes },
             { rotulo: 'Pessoas das áreas', valores: b25.pessoas },
             { rotulo: 'Demais das áreas', valores: b25.demais },
             { rotulo: 'Controladoria', valores: b25.ctrl },
@@ -179,7 +182,7 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
             { rotulo: 'Outros', valores: b25.outros },
             {
               rotulo: 'Total',
-              valores: b25.pessoas.map((v, i) => v + b25.demais[i] + b25.ctrl[i] + b25.estrutura[i] + b25.outros[i]),
+              valores: b25.pessoas.map((v, i) => v + b25.comissoes[i] + b25.demais[i] + b25.ctrl[i] + b25.estrutura[i] + b25.outros[i]),
               destaque: true,
             },
           ]}
@@ -188,6 +191,7 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
         <TabelaMeses
           ano={2026}
           linhas={[
+            { rotulo: 'Comissões', valores: b26.comissoes, projetado: base2026.projetado },
             { rotulo: 'Pessoas das áreas', valores: b26.pessoas, projetado: base2026.projetado },
             { rotulo: 'Demais das áreas', valores: b26.demais, projetado: base2026.projetado },
             { rotulo: 'Controladoria', valores: b26.ctrl, projetado: base2026.projetado },
@@ -195,13 +199,17 @@ export function OpexInadTab({ base2025, base2026, ultimoMesFechado }: Props) {
             { rotulo: 'Outros', valores: b26.outros, projetado: base2026.projetado },
             {
               rotulo: 'Total',
-              valores: b26.pessoas.map((v, i) => v + b26.demais[i] + b26.ctrl[i] + b26.estrutura[i] + b26.outros[i]),
+              valores: b26.pessoas.map((v, i) => v + b26.comissoes[i] + b26.demais[i] + b26.ctrl[i] + b26.estrutura[i] + b26.outros[i]),
               destaque: true,
               projetado: base2026.projetado,
             },
           ]}
         />
-        <p className="mt-2 text-[11px] text-slate-500">Em itálico: nov–dez/26 projetados repetindo {rotuloFechado}/26.</p>
+        {projetados && (
+          <p className="mt-2 text-[11px] text-slate-500">
+            Em itálico: {projetados}/26, projetado repetindo {rotuloFechado}/26.
+          </p>
+        )}
       </Secao>
 
       <Secao

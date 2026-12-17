@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import { usePlanPessoas } from '../hooks/usePlanejamento'
 import { AREAS_PLANEJAMENTO, MESES_ABREV, areaEncerrada, areaNome, soma, variacaoPct, zeros12, type AreaKey } from '../utils/areasPlanejamento'
-import { contratacoesMensais, type Premissas } from '../utils/planejamentoCalc'
+import { contratacoesMensais, type Premissas, type ResultadoSimulacao } from '../utils/planejamentoCalc'
+import type { BlocoCusto } from '../utils/planejamentoTitulos'
 import type { PlanPessoasRow } from '../types'
 import { fenixValor } from '../fenix/planejamentoFenix'
 import { AreaChips, Aviso, CarregandoBloco, ErroBloco, PlanKpi, Secao, TabelaMeses, VarPct, moeda, moedaCurta } from './PlanUi'
 
-type Props = { ultimoMesFechado: number; premissas: Premissas; nomeCenario: string | null }
+type Props = { ultimoMesFechado: number; premissas: Premissas; resultado: ResultadoSimulacao; nomeCenario: string | null }
 
 const CHAVES = [
   ...AREAS_PLANEJAMENTO.map((a) => ({ key: a.key as string, nome: a.nome })),
@@ -58,17 +59,24 @@ function projetarFolha(s: Serie, mesRefFolha: number, ultimoMesFechado: number):
   }
 }
 
-/** Folha 2027 do cenário: folha 2026 × (1 + ajustes na equipe atual) × reajuste + contratações. */
-function folha2027(s2026: Serie, chave: string, p: Premissas): { folha: number[]; headcount: (number | null)[] } {
+/** Folha 2027 do cenário: folha do mês-base com o reajuste (a mesma da aba Metas 2027) × (1 + ajustes) + contratações. */
+function folha2027(s2026: Serie, chave: string, p: Premissas, r: ResultadoSimulacao): { folha: number[]; headcount: (number | null)[] } {
   // Área encerrada: sem projeção em 2027.
   if (areaEncerrada(chave)) return { folha: zeros12(), headcount: Array(12).fill(0) }
   const e = p.escritorio
   const area = p.areas[chave as AreaKey]
-  const fatorArea = area ? 1 + area.variacaoPessoasPct / 100 : 1
+  const ajustePct = area ? area.variacaoPessoasPct : chave === 'operacoes_legais' ? e.variacaoControladoriaPct : e.variacaoEstruturaPct
+  const reajustePct = chave === 'estrutura' ? e.reajusteIndiretasPct : e.reajustePct
+  const bloco = (area ? `${chave}.pessoas` : chave === 'operacoes_legais' ? 'controladoria' : 'estrutura') as BlocoCusto
+  const contas = r.despesas.linhas.filter((l) => l.bloco === bloco && l.conta.startsWith('8.1.'))
+  // Sem os títulos do VIOS: repete 2026 com o reajuste.
+  const projetada = r.despesas.porConta
+    ? zeros12().map((_, i) => soma(contas.map((l) => l.serie[i])))
+    : s2026.folha.map((v, i) => v * (i + 1 >= e.mesReajuste ? 1 + reajustePct / 100 : 1))
   const dez = s2026.headcount[11] ?? s2026.headcount.filter((v) => v != null).slice(-1)[0] ?? null
   const novos = contratacoesMensais(area?.contratacoes ?? [])
   return {
-    folha: s2026.folha.map((v, i) => v * fatorArea * (i + 1 >= e.mesReajuste ? 1 + e.reajustePct / 100 : 1) + novos.custo[i]),
+    folha: projetada.map((v, i) => v * (1 + ajustePct / 100) + novos.custo[i]),
     headcount: Array.from({ length: 12 }, (_, i) => (dez == null ? null : dez + novos.pessoas[i])),
   }
 }
@@ -78,7 +86,7 @@ function mediaHeadcount(h: (number | null)[], meses: number[]): number | null {
   return v.length ? soma(v) / v.length : null
 }
 
-export function PessoasTab({ ultimoMesFechado, premissas, nomeCenario }: Props) {
+export function PessoasTab({ ultimoMesFechado, premissas, resultado, nomeCenario }: Props) {
   const p25 = usePlanPessoas(2025)
   const p26 = usePlanPessoas(2026)
   const [sel, setSel] = useState('escritorio')
@@ -94,7 +102,7 @@ export function PessoasTab({ ultimoMesFechado, premissas, nomeCenario }: Props) 
     return CHAVES.map((c) => {
       const s25 = series(p25.data, c.key)
       const { serie: s26 } = projetarFolha(series(p26.data, c.key), mesRef, ultimoMesFechado)
-      const f27 = folha2027(s26, c.key, premissas)
+      const f27 = folha2027(s26, c.key, premissas, resultado)
       return {
         ...c,
         folha25: soma(s25.folha),
@@ -107,7 +115,7 @@ export function PessoasTab({ ultimoMesFechado, premissas, nomeCenario }: Props) 
         hcDez27: f27.headcount[11],
       }
     })
-  }, [p25.data, p26.data, premissas, ultimoMesFechado, mesRef, todos, fechados])
+  }, [p25.data, p26.data, premissas, resultado, ultimoMesFechado, mesRef, todos, fechados])
 
   const erro = p25.error ?? p26.error
   if (erro) return <ErroBloco erro={erro} contexto="folha e headcount" />
@@ -121,7 +129,7 @@ export function PessoasTab({ ultimoMesFechado, premissas, nomeCenario }: Props) 
           const folha = zeros12()
           const hc: (number | null)[] = Array(12).fill(null)
           for (const c of CHAVES) {
-            const x = folha2027(projetarFolha(series(p26.data, c.key), mesRef, ultimoMesFechado).serie, c.key, premissas)
+            const x = folha2027(projetarFolha(series(p26.data, c.key), mesRef, ultimoMesFechado).serie, c.key, premissas, resultado)
             x.folha.forEach((v, i) => (folha[i] += v))
             x.headcount.forEach((v, i) => {
               if (v != null) hc[i] = (hc[i] ?? 0) + v
@@ -129,7 +137,7 @@ export function PessoasTab({ ultimoMesFechado, premissas, nomeCenario }: Props) 
           }
           return { folha, headcount: hc }
         })()
-      : folha2027(s26, sel, premissas)
+      : folha2027(s26, sel, premissas, resultado)
   const nome = sel === 'escritorio' ? 'Escritório' : areaNome(sel)
   const tot25 = soma(linhas.map((l) => l.folha25))
   const tot26 = soma(linhas.map((l) => l.folha26))

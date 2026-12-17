@@ -2,6 +2,17 @@ import { supabase } from '@/lib/supabaseClient'
 import { collectPaginatedRows } from '@/lib/supabasePaginate'
 import { mesAbrev } from '../constants'
 import { aplicarMetaRebalanceada } from '../utils/receitaMes'
+import {
+  CENTRO_COMPENSACAO,
+  ehCompensacao,
+  linhaDoTitulo,
+  outrosSemCompensacao,
+  separarComissoes,
+  tirarCompensacao,
+  type ReceitaComissaoRow,
+  type ReceitaCompensacaoRow,
+  type TituloPago,
+} from '../utils/receitaResultadoCaixa'
 import type {
   ReceitaDashboardData,
   ReceitaDinheiroNovoItemRow,
@@ -20,6 +31,7 @@ import type {
   ReceitaPrevistoFechamentoMes,
   ReceitaPrevistoFechamentoBucket,
   ReceitaPrevistoFechamentoItemRow,
+  ReceitaDreBlocosMesRow,
   ReceitaResultadoCaixaMesRow,
 } from '../types/receita.types'
 
@@ -52,14 +64,34 @@ function mapRecebidoItensRows(data: unknown): ReceitaRecebidoItemRow[] {
 }
 
 export const receitaService = {
-  /** Receita, OPEX e saídas fora do OPEX mês a mês — ano e ano anterior. */
-  async fetchResultadoCaixaMensal(ano: number): Promise<ReceitaResultadoCaixaMesRow[]> {
-    const { data, error } = await supabase.rpc(
-      'receita_resultado_caixa_mensal' as never,
-      { p_ano: ano } as never,
+  /** Pagamentos da conta corrente de clientes (conta de compensação) no ano e no ano anterior. */
+  async fetchCompensacaoMensal(ano: number): Promise<ReceitaCompensacaoRow[]> {
+    const rows = await collectPaginatedRows<TituloPago & { data_pagamento: string; valor_pago_item: number | null }>(async (from, to) =>
+      supabase
+        .from('financeiro_parcelas_itens')
+        .select('id, data_pagamento, departamento, conta_numero, plano_contas, grupo_conta, valor_pago_item')
+        .eq('tipo', 'PAGAR')
+        .eq('departamento', CENTRO_COMPENSACAO)
+        .gte('data_pagamento', `${ano - 1}-01-01`)
+        .lt('data_pagamento', `${ano + 1}-01-01`)
+        .order('id', { ascending: true })
+        .range(from, to),
     )
+    return rows.flatMap((r) => {
+      const linha = linhaDoTitulo(r)
+      const [a, m] = r.data_pagamento.split('-').map(Number)
+      return linha ? [{ ano: a, mes: m, linha, valor: Math.abs(Number(r.valor_pago_item) || 0) }] : []
+    })
+  },
+
+  /** Receita, OPEX e saídas fora do OPEX mês a mês — ano e ano anterior. Sem a conta corrente de clientes. */
+  async fetchResultadoCaixaMensal(ano: number): Promise<ReceitaResultadoCaixaMesRow[]> {
+    const [{ data, error }, compensacao] = await Promise.all([
+      supabase.rpc('receita_resultado_caixa_mensal' as never, { p_ano: ano } as never),
+      receitaService.fetchCompensacaoMensal(ano),
+    ])
     if (error) throw error
-    return ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+    const rows = ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
       ano: Number(row.ano) || 0,
       mes: Number(row.mes) || 0,
       receita: Number(row.receita) || 0,
@@ -71,6 +103,58 @@ export const receitaService = {
       repasses: Number(row.repasses) || 0,
       transferencias: Number(row.transferencias) || 0,
     }))
+    return tirarCompensacao(rows, compensacao)
+  },
+
+  /** Comissões pagas (contas 4.1) no ano e no ano anterior, por mês e departamento. */
+  async fetchComissoesMensais(ano: number): Promise<ReceitaComissaoRow[]> {
+    const rows = await collectPaginatedRows<{ data_pagamento: string; departamento: string | null; valor_pago_item: number | null }>(
+      async (from, to) =>
+        supabase
+          .from('financeiro_parcelas_itens')
+          .select('id, data_pagamento, departamento, valor_pago_item')
+          .eq('tipo', 'PAGAR')
+          .like('conta_numero', '4.1.%')
+          .gte('data_pagamento', `${ano - 1}-01-01`)
+          .lt('data_pagamento', `${ano + 1}-01-01`)
+          .order('id', { ascending: true })
+          .range(from, to),
+    )
+    const out = new Map<string, ReceitaComissaoRow>()
+    for (const r of rows) {
+      const [a, m] = r.data_pagamento.split('-').map(Number)
+      const departamento = r.departamento ?? ''
+      if (ehCompensacao(departamento)) continue
+      const chave = `${a}|${m}|${departamento}`
+      const atual = out.get(chave) ?? { ano: a, mes: m, departamento, valor: 0 }
+      atual.valor += Math.abs(Number(r.valor_pago_item) || 0)
+      out.set(chave, atual)
+    }
+    return [...out.values()].map((r) => ({ ...r, valor: Math.round(r.valor * 100) / 100 }))
+  },
+
+  /** Despesas do DRE por bloco, mês a mês: ano e ano anterior, com as comissões em linha própria. */
+  async fetchDreBlocosMensais(ano: number): Promise<ReceitaDreBlocosMesRow[]> {
+    const blocosAno = async (p_ano: number) => {
+      const { data, error } = await supabase.rpc('planejamento_opex_blocos_mensal' as never, { p_ano } as never)
+      if (error) throw error
+      return ((data ?? []) as Array<Record<string, unknown>>).map((row) => ({
+        ano: p_ano,
+        mes: Number(row.mes) || 0,
+        areas: Number(row.areas) || 0,
+        controladoria: Number(row.controladoria) || 0,
+        estrutura: Number(row.estrutura) || 0,
+        outros: Number(row.outros) || 0,
+      }))
+    }
+    const [anterior, atual, comissoes, compensacao] = await Promise.all([
+      blocosAno(ano - 1),
+      blocosAno(ano),
+      receitaService.fetchComissoesMensais(ano),
+      receitaService.fetchCompensacaoMensal(ano),
+    ])
+    const blocos = [...anterior, ...atual].map((b) => ({ ...b, outros: outrosSemCompensacao(b.outros, b.ano, b.mes, compensacao) }))
+    return separarComissoes(blocos, comissoes)
   },
 
   async fetchUltimaAtualizacao(): Promise<string | null> {

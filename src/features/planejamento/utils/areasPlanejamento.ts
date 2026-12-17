@@ -74,6 +74,13 @@ export function mesRotulo(ano: number, mes: number): string {
   return `${MESES_ABREV[mes - 1] ?? mes}/${String(ano).slice(-2)}`
 }
 
+/** Meses projetados do ano (depois do último fechado): "dez", "nov–dez"; vazio com o ano fechado. */
+export function rotuloMesesProjetados(ultimoMesFechado: number): string {
+  if (ultimoMesFechado >= 12) return ''
+  const ini = (MESES_ABREV[Math.max(0, ultimoMesFechado)] ?? '').toLowerCase()
+  return ini === 'dez' ? ini : `${ini}–dez`
+}
+
 export function zeros12(): number[] {
   return Array.from({ length: 12 }, () => 0)
 }

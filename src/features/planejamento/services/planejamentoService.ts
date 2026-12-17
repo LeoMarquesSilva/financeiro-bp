@@ -15,6 +15,10 @@ import type {
   PlanTimesheetRow,
   PlanTituloSemAreaRow,
 } from '../types'
+import { collectPaginatedRows } from '@/lib/supabasePaginate'
+import { outrosSemCompensacao } from '@/features/receita/utils/receitaResultadoCaixa'
+import { receitaService } from '@/features/receita/services/receitaService'
+import type { PlanPagamentoRow } from '../utils/planejamentoTitulos'
 import type { LinhaRateio } from '../utils/rateioTitulo'
 
 const n = (v: unknown) => Number(v) || 0
@@ -47,6 +51,42 @@ function mapCenario(r: Record<string, unknown>): PlanCenarioRow {
 }
 
 export const planejamentoService = {
+  /** Prefixos das contas de pessoas (classificação do OPEX). */
+  async contasPessoas(): Promise<string[]> {
+    const { data, error } = await supabase.from('opex_v2_classificacao' as never).select('conta_prefixo').eq('grupo_gerencial' as never, 'Pessoas' as never)
+    if (error) throw error
+    return ((data ?? []) as unknown as Array<{ conta_prefixo: string }>).map((c) => c.conta_prefixo)
+  },
+
+  /** Títulos pagos no ano (para abrir o DRE por centro de custo) e os prefixos das contas de pessoas. Só leitura. */
+  async pagamentosAno(ano: number): Promise<{ pagamentos: PlanPagamentoRow[]; contasPessoas: string[] }> {
+    const [rows, contasPessoas] = await Promise.all([
+      collectPaginatedRows<Record<string, unknown>>(async (from, to) =>
+        supabase
+          .from('financeiro_parcelas_itens')
+          .select('id, data_pagamento, departamento, conta_numero, plano_contas, grupo_conta, descricao, valor_pago_item')
+          .eq('tipo', 'PAGAR')
+          .gte('data_pagamento', `${ano}-01-01`)
+          .lt('data_pagamento', `${ano + 1}-01-01`)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      planejamentoService.contasPessoas(),
+    ])
+    return {
+      pagamentos: rows.map((r) => ({
+        mes: Number(String(r.data_pagamento).slice(5, 7)),
+        departamento: s(r.departamento),
+        conta_numero: s(r.conta_numero),
+        plano_contas: s(r.plano_contas),
+        grupo_conta: s(r.grupo_conta),
+        descricao: s(r.descricao),
+        valor: Math.abs(n(r.valor_pago_item)),
+      })),
+      contasPessoas,
+    }
+  },
+
   async areas(): Promise<PlanAreaRow[]> {
     return (await rpc('planejamento_areas')).map((r) => ({
       area_key: String(r.area_key),
@@ -167,16 +207,24 @@ export const planejamentoService = {
   },
 
   async opexBlocos(ano: number): Promise<PlanOpexBlocosRow[]> {
-    return (await rpc('planejamento_opex_blocos_mensal', { p_ano: ano })).map((r) => ({
-      mes: n(r.mes),
-      areas: n(r.areas),
-      controladoria: n(r.controladoria),
-      estrutura: n(r.estrutura),
-      outros: n(r.outros),
-      total: n(r.total),
-      pessoas_reclassificadas: n(r.pessoas_reclassificadas),
-      pessoas_sem_match: n(r.pessoas_sem_match),
-    }))
+    const [rows, compensacao] = await Promise.all([
+      rpc('planejamento_opex_blocos_mensal', { p_ano: ano }),
+      receitaService.fetchCompensacaoMensal(ano),
+    ])
+    return rows.map((r) => {
+      // A conta corrente de clientes é conta de compensação: não é despesa do escritório.
+      const outros = outrosSemCompensacao(n(r.outros), ano, n(r.mes), compensacao)
+      return {
+        mes: n(r.mes),
+        areas: n(r.areas),
+        controladoria: n(r.controladoria),
+        estrutura: n(r.estrutura),
+        outros,
+        total: n(r.total) - (n(r.outros) - outros),
+        pessoas_reclassificadas: n(r.pessoas_reclassificadas),
+        pessoas_sem_match: n(r.pessoas_sem_match),
+      }
+    })
   },
 
   async pessoasMensal(ano: number): Promise<PlanPessoasRow[]> {

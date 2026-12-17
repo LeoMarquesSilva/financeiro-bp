@@ -8,15 +8,23 @@
 import type { FenixExplicacao, FenixFiltro, FenixLinha } from '../../../shared/fenix/fenix.types.ts'
 import { formatCurrency, formatPercent } from '../../../shared/utils/format.ts'
 import { PLANOS_CONTAS_INCLUIDOS_COTA, RECEITA_META_INADIMPLENCIA_PCT } from '../constants.ts'
-import type { GestaoVistaMesRow, GestaoVistaResumo, ReceitaResultadoCaixaMesRow } from '../types/receita.types.ts'
+import type { GestaoVistaMesRow, GestaoVistaResumo, ReceitaDreBlocosMesRow, ReceitaResultadoCaixaMesRow } from '../types/receita.types.ts'
 import { isMesAtual } from '../utils/receitaMes.ts'
 import {
   SAIDAS_FORA_CALCULO,
   SAIDAS_NAO_OPEX,
+  dreRealizado,
+  nomeLinhaDre,
+  pctReceitaLiquida,
+  somarDreBlocos,
+  somarResultadoCaixa,
+  valorDre,
   variacaoPct,
-  type CascataLinha,
+  type DreLinha,
+  type DreLinhaKey,
   type ResultadoCaixaTotais,
 } from '../utils/receitaResultadoCaixa.ts'
+import { REGRA_COMPENSACAO, REGRA_ORDEM_DRE, TEXTO_DRE, contaLinhaDre } from './dreFenix.ts'
 import { periodoMeses, rotuloMesAno } from './receitaFenix.ts'
 
 const moeda = formatCurrency
@@ -665,6 +673,10 @@ export type ResultadoCaixaFenixContexto = {
   parcial: boolean
   /** As mesmas linhas mensais que a seção soma. */
   rows: readonly ReceitaResultadoCaixaMesRow[]
+  /** Despesas por bloco do DRE, mês a mês. */
+  blocos: readonly ReceitaDreBlocosMesRow[]
+  /** Linhas do DRE na tela. */
+  dre: readonly DreLinha[]
   /** Totais exibidos (ano escolhido e ano anterior, mesmo recorte de meses). */
   atual: ResultadoCaixaTotais
   anterior: ResultadoCaixaTotais
@@ -674,7 +686,6 @@ export type ResultadoCaixaFenixContexto = {
 
 type CampoCaixa = keyof ResultadoCaixaTotais
 export type SaidaCaixaKey = Exclude<CampoCaixa, 'receita' | 'opex'>
-export type ResultadoCaixaKey = 'resultado_operacional' | 'fluxo_caixa_livre' | 'geracao_caixa_liquida'
 
 function periodoCaixa(c: ResultadoCaixaFenixContexto, ano = c.ano): string {
   return periodoMeses(ano, c.mesIni === c.mesFim ? [c.mesIni] : [c.mesIni, c.mesFim])
@@ -697,13 +708,24 @@ function formatVar(pct: number | null): string {
   return `${pct > 0 ? '+' : ''}${formatPercent(pct)}`
 }
 
-function linhasCampo(c: ResultadoCaixaFenixContexto, campo: CampoCaixa): FenixLinha[] {
+function linhasPorMes(c: ResultadoCaixaFenixContexto, valorDoMes: (mes: number) => number | null | undefined): FenixLinha[] {
   const itens: { mes: number; valor: number }[] = []
   for (let mes = c.mesIni; mes <= c.mesFim; mes++) {
-    const v = c.rows.find((r) => r.ano === c.ano && r.mes === mes)?.[campo] ?? 0
+    const v = valorDoMes(mes) ?? 0
     if (v !== 0) itens.push({ mes, valor: v })
   }
   return linhasMensais(c.ano, itens, (m) => (c.parcial && m === c.mesFim ? 'mês em andamento: pago até hoje' : undefined))
+}
+
+function linhasCampo(c: ResultadoCaixaFenixContexto, campo: CampoCaixa): FenixLinha[] {
+  return linhasPorMes(c, (mes) => c.rows.find((r) => r.ano === c.ano && r.mes === mes)?.[campo])
+}
+
+/** Uma linha do DRE, mês a mês. */
+function linhasDreMes(c: ResultadoCaixaFenixContexto, key: DreLinhaKey): FenixLinha[] {
+  return linhasPorMes(c, (mes) =>
+    valorDre(dreRealizado(somarResultadoCaixa(c.rows, c.ano, mes, mes), somarDreBlocos(c.blocos, c.ano, mes, mes)), key),
+  )
 }
 
 function comparativo(c: ResultadoCaixaFenixContexto, atual: number, anterior: number, rotulo: string): FenixLinha[] {
@@ -773,6 +795,7 @@ export function explicarCaixaOpex(c: ResultadoCaixaFenixContexto): FenixExplicac
       REGRA_BASE_CAIXA,
       'Entra o valor pago de cada item de conta a pagar.',
       `Mesma regra do painel OPEX: entra todo pagamento, exceto os grupos de conta ${GRUPOS_FORA_OPEX}. Esses aparecem em Saídas fora do OPEX.`,
+      REGRA_COMPENSACAO,
       'Despesa subindo aparece em vermelho; caindo, em verde.',
       ...regraParcial(c),
     ],
@@ -788,15 +811,17 @@ const ORIGEM_SAIDA: Record<SaidaCaixaKey, string> = {
   deducoes: 'Pagamentos do grupo de conta Deduções da receita.',
   repasses: 'Pagamentos do grupo de conta Outras receitas operacionais.',
   transferencias: 'Pagamentos classificados como transferência entre contas do próprio escritório.',
+  compensacao: 'Pagamentos do centro de custo Conta Corrente Clientes: custas, correspondentes, despesas reembolsáveis e adiantamentos.',
 }
 
 const LUGAR_NA_CASCATA: Record<SaidaCaixaKey, string> = {
   distribuicao: 'Entra na conta do resultado: é abatida do Fluxo de Caixa Livre para chegar à Geração de Caixa Líquida.',
-  investimentos: 'Entra na conta do resultado: é abatida do Resultado Operacional para chegar ao Fluxo de Caixa Livre.',
-  financeiro: 'Entra na conta do resultado: é abatida do Resultado Operacional para chegar ao Fluxo de Caixa Livre.',
-  deducoes: 'Entra na conta do resultado: é abatida do Resultado Operacional para chegar ao Fluxo de Caixa Livre.',
+  investimentos: 'Entra na conta do resultado: é abatida do Resultado para chegar ao Fluxo de Caixa Livre.',
+  financeiro: 'Entra na conta do resultado: é abatida do Resultado para chegar ao Fluxo de Caixa Livre.',
+  deducoes: 'Entra na conta do resultado: é abatida do Resultado para chegar ao Fluxo de Caixa Livre.',
   repasses: 'Fica fora da conta do resultado: a entrada correspondente não está na Receita Bruta.',
   transferencias: 'Fica fora da conta do resultado: é dinheiro mudando de conta dentro do escritório.',
+  compensacao: 'Fica fora da conta do resultado: é conta de compensação, e o reembolso do cliente também não está na Receita Bruta.',
 }
 
 export function explicarCaixaSaida(c: ResultadoCaixaFenixContexto, key: SaidaCaixaKey): FenixExplicacao {
@@ -822,78 +847,34 @@ export function explicarCaixaSaida(c: ResultadoCaixaFenixContexto, key: SaidaCai
   }
 }
 
-const PASSOS_RESULTADO: Record<ResultadoCaixaKey, { campo: CampoCaixa; rotulo: string }[]> = {
-  resultado_operacional: [
-    { campo: 'receita', rotulo: 'Receita Bruta' },
-    { campo: 'opex', rotulo: 'Despesas operacionais (OPEX)' },
-  ],
-  fluxo_caixa_livre: [
-    { campo: 'receita', rotulo: 'Receita Bruta' },
-    { campo: 'opex', rotulo: 'Despesas operacionais (OPEX)' },
-    { campo: 'investimentos', rotulo: 'Investimentos (CAPEX)' },
-    { campo: 'financeiro', rotulo: 'Movimentações financeiras' },
-    { campo: 'deducoes', rotulo: 'Deduções da receita' },
-  ],
-  geracao_caixa_liquida: [
-    { campo: 'receita', rotulo: 'Receita Bruta' },
-    { campo: 'opex', rotulo: 'Despesas operacionais (OPEX)' },
-    { campo: 'investimentos', rotulo: 'Investimentos (CAPEX)' },
-    { campo: 'financeiro', rotulo: 'Movimentações financeiras' },
-    { campo: 'deducoes', rotulo: 'Deduções da receita' },
-    { campo: 'distribuicao', rotulo: 'Distribuição de lucros aos sócios' },
-  ],
+/** Departamentos e contas de cada despesa do DRE. */
+const ORIGEM_DESPESA_DRE: Partial<Record<DreLinhaKey, string>> = {
+  impostos: 'Contas 5.14.03 e 3.3 do VIOS: quase tudo é o DAS do Simples; também entram taxas e anuidades.',
+  comissoes: 'Contas 4.1 do VIOS, somadas em linha própria e retiradas das despesas do departamento em que foram lançadas.',
+  operacionais: 'Departamentos Insolvência, Trabalhista, Cível, Contratos, Recuperação de Crédito, Distressed Deals e Tributário.',
+  controladoria: 'Departamento Operações Legais.',
+  indiretas: 'Departamentos que não são área jurídica nem Operações Legais.',
+  estrutura: 'Departamentos Facilities, Financeiro, Marketing, RH, TI e Comercial.',
+  socios: `Lançamentos nos nomes dos sócios e departamentos sem bloco. ${REGRA_COMPENSACAO}`,
 }
 
-const TEXTO_RESULTADO: Record<ResultadoCaixaKey, { titulo: string; resumo: string; formula: string }> = {
-  resultado_operacional: {
-    titulo: 'Resultado Operacional de Caixa',
-    resumo: 'O que sobrou da receita depois das despesas operacionais, em regime de caixa (próximo de um EBITDA de caixa).',
-    formula: 'Resultado Operacional = Receita Bruta − OPEX',
-  },
-  fluxo_caixa_livre: {
-    titulo: 'Fluxo de Caixa Livre',
-    resumo: 'Resultado operacional depois dos investimentos, das movimentações financeiras e das deduções da receita.',
-    formula: 'Fluxo de Caixa Livre = Resultado Operacional − CAPEX − Movimentações financeiras − Deduções',
-  },
-  geracao_caixa_liquida: {
-    titulo: 'Geração de Caixa Líquida',
-    resumo: 'O que sobrou no caixa depois de tudo, inclusive da distribuição de lucros aos sócios.',
-    formula: 'Geração de Caixa Líquida = Fluxo de Caixa Livre − Distribuição de lucros aos sócios',
-  },
-}
-
-export function explicarCaixaResultado(c: ResultadoCaixaFenixContexto, linha: CascataLinha): FenixExplicacao {
-  const key = linha.key as ResultadoCaixaKey
-  const passos = PASSOS_RESULTADO[key]
-  const texto = TEXTO_RESULTADO[key]
-  if (!passos || !texto) throw new Error(`Linha de resultado desconhecida: ${linha.key}`)
-  const parcelas: FenixLinha[] = passos.map((p, i) => ({
-    rotulo: p.rotulo,
-    valor: moeda(c.atual[p.campo]),
-    numero: c.atual[p.campo],
-    operador: i === 0 ? undefined : '−',
-  }))
-  const margem = c.atual.receita > 0 ? (linha.atual / c.atual.receita) * 100 : null
-  const margemAnt = c.anterior.receita > 0 ? (linha.anterior / c.anterior.receita) * 100 : null
-  const conta: FenixLinha[] = [
-    ...parcelas,
-    total(texto.titulo, linha.atual),
-    ...notaDiferenca(parcelas, linha.atual, 'o total usa os valores exatos'),
-  ]
-  if (margem != null) {
-    conta.push({
-      rotulo: linha.margem ?? 'Margem',
-      valor: formatPercent(margem),
-      numero: margem,
-      tipo: 'info',
-      detalhe: `${texto.titulo} ÷ Receita Bruta × 100`,
-    })
+/** Subtotal do DRE: mostra a conta com as linhas que o formam, como na tabela. */
+export function explicarCaixaResultado(c: ResultadoCaixaFenixContexto, linha: DreLinha): FenixExplicacao {
+  const titulo = nomeLinhaDre(linha.label)
+  const valor = linha.atual ?? 0
+  const parcelas = contaLinhaDre(linha, c.dre)
+  const liquida = c.dre.find((l) => l.key === 'receita_liquida')
+  const margem = pctReceitaLiquida(linha.atual, liquida?.atual ?? null)
+  const margemAnt = pctReceitaLiquida(linha.anterior, liquida?.anterior ?? null)
+  const conta: FenixLinha[] = [...parcelas, total(titulo, valor), ...notaDiferenca(parcelas, valor, 'o total usa os valores exatos')]
+  if (margem != null && linha.margem) {
+    conta.push({ rotulo: linha.margem, valor: formatPercent(margem), numero: margem, tipo: 'info', detalhe: `${titulo} ÷ Receita Líquida × 100` })
   }
-  conta.push(...comparativo(c, linha.atual, linha.anterior, texto.titulo))
-  if (margem != null && margemAnt != null) {
+  conta.push(...comparativo(c, valor, linha.anterior ?? 0, titulo))
+  if (margem != null && margemAnt != null && linha.margem) {
     const pp = margem - margemAnt
     conta.push({
-      rotulo: `${linha.margem ?? 'Margem'} em ${c.ano - 1}`,
+      rotulo: `${linha.margem} em ${c.ano - 1}`,
       valor: formatPercent(margemAnt),
       numero: margemAnt,
       tipo: 'info',
@@ -902,27 +883,65 @@ export function explicarCaixaResultado(c: ResultadoCaixaFenixContexto, linha: Ca
   }
   return {
     tela: telaCaixa(c),
-    titulo: texto.titulo,
-    valor: moeda(linha.atual),
-    resumo: `${texto.resumo} Período: ${periodoCaixa(c)}.`,
-    formula: texto.formula,
+    titulo,
+    valor: moeda(valor),
+    resumo: `${TEXTO_DRE[linha.key].resumo} Período: ${periodoCaixa(c)}.`,
+    formula: TEXTO_DRE[linha.key].formula,
     conta,
     filtros: filtrosCaixa(c),
     regras: [
+      REGRA_ORDEM_DRE,
       REGRA_BASE_CAIXA,
-      'Repasses a terceiros e transferências entre contas do próprio escritório ficam fora da conta.',
+      'Repasses a terceiros, transferências entre contas do próprio escritório e a conta corrente de clientes ficam fora da conta.',
       'A variação compara com o mesmo período do ano anterior, sobre o valor absoluto do ano anterior (funciona mesmo com resultado negativo).',
       ...regraParcial(c),
     ],
     fonte: FONTE_CAIXA,
-    fonteTecnica: 'receita_resultado_caixa_mensal · buildCascataResultado (receita/utils/receitaResultadoCaixa.ts)',
+    fonteTecnica: 'receita_resultado_caixa_mensal + planejamento_opex_blocos_mensal · DRE_LINHAS (receita/utils/receitaResultadoCaixa.ts)',
   }
 }
 
-/** Explicação de qualquer linha da tabela "Resultado de caixa (DRE gerencial)". */
-export function explicarCaixaLinhaDre(c: ResultadoCaixaFenixContexto, linha: CascataLinha): FenixExplicacao {
+/** Despesa do DRE que faz parte do OPEX (impostos, comissões, operacionais, Controladoria, indiretas) ou IRPJ/CSLL. */
+function explicarCaixaDespesaDre(c: ResultadoCaixaFenixContexto, linha: DreLinha): FenixExplicacao {
+  const titulo = nomeLinhaDre(linha.label)
+  const parcelas = linhasDreMes(c, linha.key)
+  const pct = pctReceitaLiquida(linha.atual, c.dre.find((l) => l.key === 'receita_liquida')?.atual ?? null)
+  const origem = ORIGEM_DESPESA_DRE[linha.key]
+  return {
+    tela: telaCaixa(c),
+    titulo,
+    valor: linha.atual == null ? '—' : moeda(linha.atual),
+    resumo: `${TEXTO_DRE[linha.key].resumo} Período: ${periodoCaixa(c)}.`,
+    formula: TEXTO_DRE[linha.key].formula,
+    conta:
+      linha.atual == null
+        ? []
+        : [
+            ...parcelas,
+            total(titulo, linha.atual),
+            ...notaDiferenca(parcelas, linha.atual, 'o total usa os valores exatos'),
+            ...(pct == null
+              ? []
+              : [{ rotulo: '% da Receita Líquida', valor: formatPercent(pct), numero: pct, tipo: 'info' as const }]),
+            ...comparativo(c, linha.atual, linha.anterior ?? 0, titulo),
+          ],
+    filtros: filtrosCaixa(c),
+    regras: [
+      ...(origem ? [origem] : []),
+      ...(linha.atual == null ? [] : ['Faz parte do OPEX: as despesas entre a Receita Bruta e o EBITDA somam o OPEX do painel, sem a conta corrente de clientes.']),
+      REGRA_ORDEM_DRE,
+      REGRA_BASE_CAIXA,
+      ...regraParcial(c),
+    ],
+    fonte: FONTE_CAIXA,
+    fonteTecnica: 'planejamento_opex_blocos_mensal + financeiro_parcelas_itens (contas 4.1) · dreRealizado (receita/utils/receitaResultadoCaixa.ts)',
+  }
+}
+
+/** Explicação de qualquer linha do DRE. */
+export function explicarCaixaLinhaDre(c: ResultadoCaixaFenixContexto, linha: DreLinha): FenixExplicacao {
   if (linha.tipo === 'resultado') return explicarCaixaResultado(c, linha)
   if (linha.key === 'receita') return explicarCaixaReceita(c)
-  if (linha.key === 'opex') return explicarCaixaOpex(c)
-  return explicarCaixaSaida(c, linha.key as SaidaCaixaKey)
+  const saida = SAIDAS_NAO_OPEX.find((x) => x.key === linha.key)
+  return saida ? explicarCaixaSaida(c, saida.key) : explicarCaixaDespesaDre(c, linha)
 }

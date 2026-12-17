@@ -2,9 +2,9 @@ import { CheckCircle2, Lock, LockOpen, RotateCcw, Target, TriangleAlert } from '
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useFenixAlvo } from '@/shared/fenix/useFenix'
-import { AREAS_2027, AREAS_PLANEJAMENTO, soma, variacaoPct, type AreaKey } from '../utils/areasPlanejamento'
+import { AREAS_2027, AREAS_PLANEJAMENTO, areaNome, soma, variacaoPct, type AreaKey } from '../utils/areasPlanejamento'
 import type { BaseAno } from '../utils/planejamentoBase'
-import type { PremissaArea, ResultadoSimulacao } from '../utils/planejamentoCalc'
+import { areaDefinida, type PremissaArea, type PremissasEscritorio, type ResultadoSimulacao } from '../utils/planejamentoCalc'
 import { fenixMetaEscritorio } from '../fenix/planejamentoFenix'
 import { NumInput } from './NumInput'
 import { Secao, VarPct, moeda, moedaCurta, pct } from './PlanUi'
@@ -61,42 +61,48 @@ function SliderPct({
 
 const ATALHOS = [0, 10, 15, 20, 30]
 
-/** Bloco do topo: a meta de crescimento da receita do escritório. */
+type MetaEscritorio = Pick<PremissasEscritorio, 'crescimentoReceitaPct' | 'metaReceita'>
+
+/** Bloco do topo: a meta de receita do escritório, em % de crescimento ou em R$. */
 export function MetaCrescimento({
   resultado,
-  crescimentoPct,
-  onCrescimento,
+  escritorio,
+  onMeta,
   historicoPct,
 }: {
   resultado: ResultadoSimulacao
-  crescimentoPct: number | null
-  onCrescimento: (v: number) => void
+  escritorio: MetaEscritorio
+  /** % e R$ são alternativas: definir um apaga o outro. */
+  onMeta: (m: MetaEscritorio) => void
   /** Crescimento da receita do escritório 2025→2026 (áreas + sem área), como referência. */
   historicoPct: number | null
 }) {
   const d = resultado.desdobramento
   const esc = resultado.escritorio
   const somaAreas = esc.receitaAno
-  const efetivo = d.receitaBase > 0 ? (somaAreas / d.receitaBase - 1) * 100 : 0
-  const valor = crescimentoPct ?? efetivo
   const meta = d.metaReceita ?? somaAreas
+  const emReais = escritorio.metaReceita != null
+  const crescimentoPct = emReais ? null : escritorio.crescimentoReceitaPct
+  const valor = crescimentoPct ?? (d.receitaBase > 0 ? (meta / d.receitaBase - 1) * 100 : 0)
+  const onCrescimento = (v: number) => onMeta({ crescimentoReceitaPct: v, metaReceita: null })
+  const onReais = (v: number) => onMeta({ crescimentoReceitaPct: null, metaReceita: v })
   const hist = historicoPct
   const max = Math.max(60, Math.ceil(((hist ?? 0) + 10) / 10) * 10)
   const encerradas = AREAS_PLANEJAMENTO.filter((a) => a.encerrada)
   const receitaEncerradas = soma(encerradas.map((a) => resultado.areas[a.key].receitaBaseAno))
   const fecha = d.metaReceita != null && Math.abs(d.diferenca) < 1
-  const fenix = useFenixAlvo('planejamento.simulador.meta-escritorio', () => fenixMetaEscritorio({ resultado, crescimentoPct }))
+  const fenix = useFenixAlvo('planejamento.simulador.meta-escritorio', () => fenixMetaEscritorio({ resultado, escritorio }))
 
   return (
     <section data-fenix={fenix} className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-white p-5 shadow-sm">
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex items-start gap-2">
             <Target className="mt-0.5 h-5 w-5 text-indigo-600" aria-hidden />
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Quanto o escritório quer crescer em receita em 2027?</h2>
               <p className="text-xs text-slate-500">
-                Sobre a receita 2026 (realizado + Melhor Estimativa). Essa meta é desdobrada nas áreas logo abaixo.
+                Sobre a receita 2026 (realizado + Melhor Estimativa). Defina em % ou escreva a meta em R$ ao lado; ela é desdobrada nas áreas logo abaixo.
               </p>
             </div>
           </div>
@@ -107,7 +113,7 @@ export function MetaCrescimento({
             </p>
             <label className="mb-1.5 flex items-center gap-1.5 text-xs text-slate-500">
               digitar:
-              <NumInput value={Math.round(valor * 100) / 100} onChange={onCrescimento} sufixo="%" className="w-24" ariaLabel="Meta de crescimento da receita do escritório" />
+              <NumInput value={Math.round(valor * 100) / 100} onChange={onCrescimento} vazioMantem sufixo="%" className="w-24" ariaLabel="Meta de crescimento da receita do escritório em %" />
             </label>
           </div>
           <div className="space-y-1">
@@ -153,15 +159,37 @@ export function MetaCrescimento({
           </div>
         </div>
 
-        <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4">
+        <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 bg-white p-4">
           <div className="flex items-baseline justify-between gap-2 text-xs text-slate-500">
             <span>Receita 2026 (realizado + ME)</span>
             <span className="tabular-nums text-slate-700">{moeda(d.receitaBase)}</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-slate-700">Meta de receita 2027</span>
-            <span className="text-2xl font-bold tabular-nums text-slate-900">{moeda(meta)}</span>
-          </div>
+          <label className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-700">
+              Meta de receita 2027
+              {emReais && (
+                <span
+                  className="ml-1.5 inline-block whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"
+                  title="A meta é este valor, mesmo que a receita de 2026 mude. Mexa no % para voltar a usar o crescimento."
+                >
+                  definida em R$
+                </span>
+              )}
+            </span>
+            <span className="flex min-w-0 max-w-full items-center gap-1.5 text-base font-bold tabular-nums text-slate-900 sm:text-2xl">
+              R$
+              <NumInput
+                value={Math.round(meta * 100) / 100}
+                onChange={onReais}
+                vazioMantem
+                moeda
+                min={0}
+                className="w-48 min-w-0"
+                inputClassName="h-10 px-1.5 text-base font-bold text-slate-900 sm:px-2 sm:text-2xl"
+                ariaLabel="Meta de receita 2027 do escritório em R$"
+              />
+            </span>
+          </label>
           <div className="flex items-baseline justify-between gap-2 text-xs text-slate-500">
             <span>A mais que 2026</span>
             <span className={cn('font-semibold tabular-nums', meta - d.receitaBase >= 0 ? 'text-emerald-700' : 'text-red-700')}>
@@ -179,6 +207,12 @@ export function MetaCrescimento({
             <p className="flex items-start gap-1.5 text-[11px] text-sky-800">
               <Target className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
               Este cenário ainda não tem meta do escritório: o total é a soma das áreas. Mexa no controle para definir a meta.
+            </p>
+          ) : fecha && d.areasAutomaticas.length > 0 && d.crescimentoAutomaticoPct <= -99.9 ? (
+            <p className="flex items-start gap-1.5 text-[11px] font-medium text-amber-800">
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+              As áreas fixadas já somam a meta: {d.areasAutomaticas.map((k) => areaNome(k)).join(', ')} {d.areasAutomaticas.length > 1 ? 'ficam' : 'fica'} sem
+              receita. Aumente a meta do escritório ou fixe um valor para {d.areasAutomaticas.length > 1 ? 'elas' : 'a área'}.
             </p>
           ) : fecha ? (
             <p className="flex items-start gap-1.5 text-[11px] font-medium text-emerald-700">
@@ -199,23 +233,26 @@ export function MetaCrescimento({
   )
 }
 
-/** Desdobramento da meta por área: % automático (fecha a meta) ou fixado, receita nova e meta em R$. */
+/** Desdobramento da meta por área: automática (fecha a meta) ou fixada, em % ou em R$. */
 export function DesdobramentoAreas({
   resultado,
   base2025,
   areas,
   onArea,
+  onTotal,
   onSoltarTodas,
 }: {
   resultado: ResultadoSimulacao
   base2025: BaseAno
   areas: Record<AreaKey, PremissaArea>
   onArea: (area: AreaKey, mudanca: Partial<PremissaArea>) => void
+  /** Total do escritório em R$: vira a meta, e as áreas no automático se ajustam. */
+  onTotal: (v: number) => void
   onSoltarTodas: () => void
 }) {
   const d = resultado.desdobramento
   const maxMeta = Math.max(1, ...AREAS_2027.map((a) => Math.max(resultado.areas[a.key].receitaAno, resultado.areas[a.key].receitaBaseAno)))
-  const fixadas = AREAS_2027.filter((a) => areas[a.key].crescimentoPct != null).length
+  const fixadas = AREAS_2027.filter((a) => areaDefinida(areas[a.key])).length
   const esc = resultado.escritorio
 
   return (
@@ -223,8 +260,9 @@ export function DesdobramentoAreas({
       titulo="Desdobramento da meta por área"
       subtitulo={
         <>
-          As áreas no <strong>automático</strong> crescem o mesmo % e se ajustam sozinhas para fechar a meta do escritório. Arraste o controle de uma área
-          para <strong>fixar</strong> o % dela; as automáticas se reequilibram. O traço verde marca o crescimento da área de 2025 para 2026.
+          As áreas no <strong>automático</strong> crescem o mesmo % e se ajustam sozinhas para fechar a meta do escritório. Para <strong>fixar</strong> uma
+          área, arraste o controle, digite o % ou digite a meta em <strong>R$</strong>; as automáticas se reequilibram. O traço verde marca o crescimento da
+          área de 2025 para 2026.
         </>
       }
       acoes={
@@ -241,13 +279,14 @@ export function DesdobramentoAreas({
             <span>Área · receita 2026</span>
             <span>Crescimento 2027</span>
             <span />
-            <span title="Clientes ou serviços novos, além do crescimento %">Receita nova (R$/ano)</span>
-            <span className="text-right">Meta de receita 2027</span>
+            <span title="Clientes ou serviços novos, além do crescimento %. Com a meta em R$, já está dentro do valor da meta.">Receita nova (R$/ano)</span>
+            <span className="text-right">Meta de receita 2027 (R$)</span>
           </div>
           {AREAS_2027.map((a) => {
             const p = areas[a.key]
             const ra = resultado.areas[a.key]
-            const fixada = p.crescimentoPct != null
+            const fixada = areaDefinida(p)
+            const emReais = p.metaReceita != null
             const valor = ra.crescimentoOrganicoPct ?? 0
             const r25 = soma(base2025.areas[a.key].receita)
             const hist = r25 > 0 ? variacaoPct(ra.receitaBaseAno, r25) : null
@@ -273,7 +312,7 @@ export function DesdobramentoAreas({
                 </div>
                 <SliderPct
                   value={valor}
-                  onChange={(v) => onArea(a.key, { crescimentoPct: v })}
+                  onChange={(v) => onArea(a.key, { crescimentoPct: v, metaReceita: null })}
                   min={-50}
                   max={100}
                   apagado={!fixada}
@@ -283,14 +322,15 @@ export function DesdobramentoAreas({
                 <div className="flex items-center gap-1.5">
                   <NumInput
                     value={Math.round(valor * 100) / 100}
-                    onChange={(v) => onArea(a.key, { crescimentoPct: v })}
+                    onChange={(v) => onArea(a.key, { crescimentoPct: v, metaReceita: null })}
+                    vazioMantem
                     sufixo="%"
                     className="w-[72px]"
                     ariaLabel={`Crescimento % ${a.nome}`}
                   />
                   <button
                     type="button"
-                    onClick={() => onArea(a.key, { crescimentoPct: fixada ? null : Math.round(valor * 100) / 100 })}
+                    onClick={() => onArea(a.key, { crescimentoPct: fixada ? null : Math.round(valor * 100) / 100, metaReceita: null })}
                     className={cn(
                       'inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold',
                       fixada ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-slate-200 bg-white text-slate-500 hover:border-indigo-300',
@@ -298,12 +338,21 @@ export function DesdobramentoAreas({
                     title={fixada ? 'Voltar ao automático (a área passa a fechar a meta)' : 'Fixar este %'}
                   >
                     {fixada ? <Lock className="h-3 w-3" aria-hidden /> : <LockOpen className="h-3 w-3" aria-hidden />}
-                    {fixada ? 'fixado' : 'automático'}
+                    {emReais ? 'fixado R$' : fixada ? 'fixado %' : 'automático'}
                   </button>
                 </div>
                 <NumInput value={p.receitaNova} onChange={(v) => onArea(a.key, { receitaNova: v })} casas={0} ariaLabel={`Receita nova ${a.nome}`} />
                 <div className="text-right">
-                  <p className="text-[13px] font-semibold tabular-nums text-slate-900">{moeda(ra.receitaAno)}</p>
+                  <NumInput
+                    value={Math.round(ra.receitaAno)}
+                    onChange={(v) => onArea(a.key, { metaReceita: v, crescimentoPct: null })}
+                    vazioMantem
+                    casas={0}
+                    min={0}
+                    className="w-full"
+                    inputClassName="text-[13px] font-semibold text-slate-900"
+                    ariaLabel={`Meta de receita em R$ ${a.nome}`}
+                  />
                   <p className={cn('text-[11px] tabular-nums', delta >= 0 ? 'text-emerald-700' : 'text-red-700')}>
                     {delta >= 0 ? '+' : '−'}
                     {moedaCurta(Math.abs(delta))} vs. 2026
@@ -341,14 +390,29 @@ export function DesdobramentoAreas({
                   {d.areasAutomaticas.length === 1 ? 'área' : 'áreas'})
                 </>
               ) : (
-                'Todas as áreas com % fixado'
+                'Todas as áreas com meta fixada'
               )}
             </div>
             <div className="text-xs">
               <VarPct v={variacaoPct(esc.receitaAno, d.receitaBase)} /> <span className="font-normal text-slate-500">no total</span>
             </div>
             <p className="text-right text-xs tabular-nums">{moeda(soma(AREAS_2027.map((a) => areas[a.key].receitaNova)))}</p>
-            <p className="text-right tabular-nums">{moeda(esc.receitaAno)}</p>
+            {d.areasAutomaticas.length > 0 ? (
+              <NumInput
+                value={Math.round(esc.receitaAno)}
+                onChange={onTotal}
+                vazioMantem
+                casas={0}
+                min={0}
+                className="w-full"
+                inputClassName="text-[13px] font-semibold text-slate-900"
+                ariaLabel="Meta de receita total do escritório em R$"
+              />
+            ) : (
+              <p className="text-right tabular-nums" title="Todas as áreas estão fixadas: o total é a soma delas. Solte uma área para editar o total.">
+                {moeda(esc.receitaAno)}
+              </p>
+            )}
           </div>
         </div>
       </div>

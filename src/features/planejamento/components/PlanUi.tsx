@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { useFenixAlvo } from '@/shared/fenix/useFenix'
 import type { FenixExplicar } from '@/shared/fenix/fenix.types'
 import { cn } from '@/lib/utils'
@@ -60,13 +61,55 @@ export function PlanKpi({
   )
 }
 
-export function Secao({ titulo, subtitulo, acoes, children, className }: {
+/** Passo da aba (premissas → meta → resultado), com o título que separa um do outro. */
+export function Etapa({ n, titulo, descricao, acoes, children }: { n: number; titulo: string; descricao: ReactNode; acoes?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-300 pb-2 pt-3">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight text-slate-900">
+            {n}. {titulo}
+          </h2>
+          <p className="text-xs text-slate-500">{descricao}</p>
+        </div>
+        {acoes}
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** Abre e minimiza uma seção; minimizada, mostra só o título e o `resumo` no lugar do subtítulo. */
+export type Recolher = { aberta: boolean; onAlternar: () => void }
+
+export function Secao({ titulo, subtitulo, acoes, children, className, recolher, resumo }: {
   titulo: string
   subtitulo?: ReactNode
   acoes?: ReactNode
   children: ReactNode
   className?: string
+  recolher?: Recolher
+  resumo?: ReactNode
 }) {
+  if (recolher) {
+    const { aberta, onAlternar } = recolher
+    return (
+      <section className={cn('rounded-xl border border-slate-200 bg-white p-4 shadow-sm', className)}>
+        <div className={cn('flex flex-wrap items-start justify-between gap-2', aberta && 'mb-3')}>
+          <button type="button" onClick={onAlternar} aria-expanded={aberta} className="group flex min-w-0 flex-1 items-start gap-2 text-left">
+            <ChevronDown className={cn('mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:text-indigo-700', !aberta && '-rotate-90')} aria-hidden />
+            <span className="min-w-0">
+              <span className="block text-sm font-semibold text-slate-900 group-hover:text-indigo-700">{titulo}</span>
+              <span className="mt-0.5 block text-xs text-slate-500">{aberta ? subtitulo : resumo}</span>
+            </span>
+            <span className="ml-auto shrink-0 text-xs font-medium text-indigo-700 group-hover:underline">{aberta ? 'Minimizar' : 'Expandir'}</span>
+          </button>
+          {aberta && acoes}
+        </div>
+        {aberta && children}
+      </section>
+    )
+  }
   return (
     <section className={cn('rounded-xl border border-slate-200 bg-white p-4 shadow-sm', className)}>
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
@@ -170,7 +213,7 @@ export function TabelaMeses({ linhas, rotuloTotal = 'Total', ano }: { linhas: Li
             const total =
               l.total !== undefined
                 ? l.total
-                : l.formato === 'pct'
+                : l.formato === 'pct' || l.valores.every((v) => v == null)
                   ? null
                   : soma(l.valores.map((v) => (v == null ? 0 : v)))
             return (
@@ -190,6 +233,7 @@ export function TabelaMeses({ linhas, rotuloTotal = 'Total', ano }: { linhas: Li
                     className={cn(
                       'whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-slate-800',
                       l.projetado?.[i] && 'italic text-indigo-700',
+                      l.destaque && v != null && v < 0 && 'text-red-700',
                     )}
                   >
                     {fmt(v, l.formato)}

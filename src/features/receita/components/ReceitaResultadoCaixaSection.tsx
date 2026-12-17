@@ -26,23 +26,25 @@ import { formatCurrency, formatCurrencyCompact, formatPercent } from '@/shared/u
 import { ChartCopyButton } from '@/shared/components/ChartCopyButton'
 import { OPEX_COLORS } from '@/features/opex/constants'
 import { MESES_ABREV, MESES_NOME, RECEITA_CHART_AXIS, mesAbrev } from '../constants'
-import { useReceitaResultadoCaixa } from '../hooks/useReceitaResultadoCaixa'
-import type { ReceitaResultadoCaixaMesRow } from '../types/receita.types'
+import { useReceitaDreBlocos, useReceitaResultadoCaixa } from '../hooks/useReceitaResultadoCaixa'
+import type { ReceitaDreBlocosMesRow, ReceitaResultadoCaixaMesRow } from '../types/receita.types'
 import {
   SAIDAS_FORA_CALCULO,
   SAIDAS_NAO_OPEX,
-  buildCascataResultado,
+  buildDre,
+  dreRealizado,
   mesAtualResultadoCaixa,
+  pctReceitaLiquida,
+  somarDreBlocos,
   somarResultadoCaixa,
   variacaoPct,
-  type CascataLinha,
+  type DreLinha,
 } from '../utils/receitaResultadoCaixa'
 import { useFenixAlvo, useFenixGrafico } from '@/shared/fenix/useFenix'
 import { explicarGraficoOpex } from '../fenix/receitaGraficosFenix'
 import {
   explicarCaixaLinhaDre,
   explicarCaixaOpex,
-  explicarCaixaResultado,
   explicarCaixaSaida,
   type ResultadoCaixaFenixContexto,
   type SaidaCaixaKey,
@@ -62,6 +64,8 @@ const ICONES_NAO_OPEX = {
   deducoes: Receipt,
 } as const
 
+const ICONES_FORA_CALCULO = { repasses: HandCoins, transferencias: Landmark, compensacao: Wallet } as const
+
 function periodoLabel(mesIni: number, mesFim: number, ano: number): string {
   const cap = (m: number) => {
     const a = mesAbrev(m)
@@ -69,6 +73,8 @@ function periodoLabel(mesIni: number, mesFim: number, ano: number): string {
   }
   return mesIni === mesFim ? `${cap(mesIni)}/${ano}` : `${cap(mesIni)}–${cap(mesFim)}/${ano}`
 }
+
+const valorLinha = (v: number | null) => (v == null ? '—' : formatCurrency(v))
 
 function formatVar(pct: number | null): string {
   if (pct == null) return '—'
@@ -82,8 +88,8 @@ function corVariacao(pct: number | null, saida: boolean): string {
   return bom ? 'text-emerald-700' : 'text-rose-700'
 }
 
-function Variacao({ atual, anterior, saida }: { atual: number; anterior: number; saida: boolean }) {
-  const pct = variacaoPct(atual, anterior)
+function Variacao({ atual, anterior, saida }: { atual: number | null; anterior: number | null; saida: boolean }) {
+  const pct = atual == null || anterior == null ? null : variacaoPct(atual, anterior)
   const Icon = pct != null && pct < 0 ? ArrowDownRight : ArrowUpRight
   return (
     <span className={cn('inline-flex items-center gap-0.5 font-semibold tabular-nums', corVariacao(pct, saida))}>
@@ -173,21 +179,20 @@ function SaidaCard({
 function DestaqueCard({
   titulo,
   linha,
-  receitaAtual,
-  receitaAnterior,
+  liquida,
   ano,
   fenix,
 }: {
   titulo: string
-  linha: CascataLinha
-  receitaAtual: number
-  receitaAnterior: number
+  linha: DreLinha
+  /** Receita Líquida: base das margens. */
+  liquida: DreLinha
   ano: number
   fenix?: FenixAlvoProp
 }) {
   const fenixId = useFenixAlvo(fenix?.chave, fenix?.explicar)
-  const margemAtual = receitaAtual > 0 ? (linha.atual / receitaAtual) * 100 : null
-  const margemAnterior = receitaAnterior > 0 ? (linha.anterior / receitaAnterior) * 100 : null
+  const margemAtual = pctReceitaLiquida(linha.atual, liquida.atual)
+  const margemAnterior = pctReceitaLiquida(linha.anterior, liquida.anterior)
   const diffPp = margemAtual != null && margemAnterior != null ? margemAtual - margemAnterior : null
   return (
     <div className="rounded-xl border border-slate-200/60 bg-white p-3 shadow-sm sm:p-4" data-fenix={fenixId}>
@@ -195,13 +200,13 @@ function DestaqueCard({
       <p
         className={cn(
           'mt-1 text-xl font-bold tabular-nums sm:text-2xl',
-          linha.atual < 0 ? 'text-rose-700' : 'text-slate-900',
+          (linha.atual ?? 0) < 0 ? 'text-rose-700' : 'text-slate-900',
         )}
       >
-        {formatCurrency(linha.atual)}
+        {valorLinha(linha.atual)}
       </p>
       <p className="mt-0.5 text-xs tabular-nums text-slate-500">
-        {ano - 1}: {formatCurrency(linha.anterior)}
+        {ano - 1}: {valorLinha(linha.anterior)}
       </p>
       <p className="mt-1 text-xs">
         <Variacao atual={linha.atual} anterior={linha.anterior} saida={false} />{' '}
@@ -221,6 +226,14 @@ function DestaqueCard({
     </div>
   )
 }
+
+/** Cards do DRE, na ordem das linhas. */
+const CARDS_DRE = [
+  { key: 'receita', titulo: 'Receita Bruta' },
+  { key: 'margem', titulo: 'Margem de Contribuição' },
+  { key: 'resultado_operacional', titulo: 'EBITDA (Resultado Operacional de Caixa)' },
+  { key: 'geracao_caixa_liquida', titulo: 'Geração de Caixa Líquida' },
+] as const
 
 type ChartPoint = {
   mes: number
@@ -272,6 +285,7 @@ function OpexTooltip({
 
 export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
   const { data: rows, isLoading, error } = useReceitaResultadoCaixa(ano)
+  const { data: blocos, error: erroBlocos } = useReceitaDreBlocos(ano)
   const mesAtual = mesAtualResultadoCaixa(ano)
   const [mesIni, setMesIni] = useState(1)
   const [mesFim, setMesFim] = useState(mesAtual)
@@ -281,7 +295,7 @@ export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
   const fim = Math.max(mesIni, mesFim)
   const parcial = fim === mesAtual && ano === new Date().getFullYear()
 
-  const { atual, anterior, cascata, chartData } = useMemo(() => {
+  const { atual, anterior, dre, chartData } = useMemo(() => {
     const lista: ReceitaResultadoCaixaMesRow[] = rows ?? []
     const atual = somarResultadoCaixa(lista, ano, ini, fim)
     const anterior = somarResultadoCaixa(lista, ano - 1, ini, fim)
@@ -297,10 +311,15 @@ export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
         varPct: variacaoPct(a, b),
       })
     }
-    return { atual, anterior, cascata: buildCascataResultado(atual, anterior), chartData }
-  }, [rows, ano, ini, fim, parcial, mesAtual])
+    const porBloco: ReceitaDreBlocosMesRow[] = blocos ?? []
+    const dre: DreLinha[] = buildDre(
+      dreRealizado(atual, somarDreBlocos(porBloco, ano, ini, fim)),
+      dreRealizado(anterior, somarDreBlocos(porBloco, ano - 1, ini, fim)),
+    )
+    return { atual, anterior, dre, chartData }
+  }, [rows, blocos, ano, ini, fim, parcial, mesAtual])
 
-  const linha = (key: string) => cascata.find((l) => l.key === key)!
+  const linha = (key: string) => dre.find((l) => l.key === key)!
 
   // Fênix: mesmas linhas e totais que a seção mostra.
   const fenixCtx: ResultadoCaixaFenixContexto = {
@@ -309,6 +328,8 @@ export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
     mesFim: fim,
     parcial,
     rows: rows ?? [],
+    blocos: blocos ?? [],
+    dre,
     atual,
     anterior,
     tela: fenixTela,
@@ -473,11 +494,11 @@ export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
             <p className="mb-2 mt-4 text-xs font-medium uppercase tracking-wide text-slate-400">
               Fora do cálculo do resultado
             </p>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {SAIDAS_FORA_CALCULO.map((s) => (
                 <SaidaCard
                   key={s.key}
-                  icon={s.key === 'repasses' ? HandCoins : Landmark}
+                  icon={ICONES_FORA_CALCULO[s.key]}
                   label={s.label}
                   descricao={s.descricao}
                   atual={atual[s.key]}
@@ -490,108 +511,109 @@ export function ReceitaResultadoCaixaSection({ ano, fenixTela }: Props) {
             </div>
           </section>
 
-          {/* Cascata do resultado */}
+          {/* DRE */}
           <section className="rounded-xl border border-slate-200/60 bg-white p-4 shadow-sm sm:p-5">
             <div className="mb-3 flex items-start gap-2">
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
                 <Scale className="h-4 w-4" aria-hidden />
               </span>
               <div>
-                <h3 className="text-sm font-semibold text-slate-900">Resultado de caixa (DRE gerencial)</h3>
+                <h3 className="text-sm font-semibold text-slate-900">DRE gerencial (resultado de caixa)</h3>
                 <p className="text-xs text-slate-500">
-                  Receita Bruta − OPEX − saídas fora do OPEX = crescimento real do caixa ·{' '}
-                  {periodoLabel(ini, fim, ano)} vs {periodoLabel(ini, fim, ano - 1)}
+                  Na ordem das planilhas do DL, em regime de caixa · {periodoLabel(ini, fim, ano)} vs {periodoLabel(ini, fim, ano - 1)}
                 </p>
               </div>
             </div>
 
-            <div className="mb-4 grid gap-3 md:grid-cols-3">
-              <DestaqueCard
-                titulo="Receita Bruta"
-                linha={linha('receita')}
-                receitaAtual={atual.receita}
-                receitaAnterior={anterior.receita}
-                ano={ano}
-                fenix={fenixAlvo('receita', () => explicarCaixaLinhaDre(fenixCtx, linha('receita')))}
-              />
-              <DestaqueCard
-                titulo="Resultado Operacional de Caixa"
-                linha={linha('resultado_operacional')}
-                receitaAtual={atual.receita}
-                receitaAnterior={anterior.receita}
-                ano={ano}
-                fenix={fenixAlvo('resultado_operacional', () => explicarCaixaResultado(fenixCtx, linha('resultado_operacional')))}
-              />
-              <DestaqueCard
-                titulo="Geração de Caixa Líquida"
-                linha={linha('geracao_caixa_liquida')}
-                receitaAtual={atual.receita}
-                receitaAnterior={anterior.receita}
-                ano={ano}
-                fenix={fenixAlvo('geracao_caixa_liquida', () => explicarCaixaResultado(fenixCtx, linha('geracao_caixa_liquida')))}
-              />
-            </div>
+            {erroBlocos ? (
+              <p className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">
+                Erro ao carregar as despesas por bloco do DRE. Verifique se a função{' '}
+                <code className="rounded bg-red-100/80 px-1 text-xs">planejamento_opex_blocos_mensal</code> está aplicada no Supabase.
+              </p>
+            ) : !blocos ? (
+              <div className="h-96 animate-pulse rounded-xl bg-slate-100" />
+            ) : (
+              <>
+                <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {CARDS_DRE.map((card) => (
+                    <DestaqueCard
+                      key={card.key}
+                      titulo={card.titulo}
+                      linha={linha(card.key)}
+                      liquida={linha('receita_liquida')}
+                      ano={ano}
+                      fenix={fenixAlvo(card.key, () => explicarCaixaLinhaDre(fenixCtx, linha(card.key)))}
+                    />
+                  ))}
+                </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-                    <th className="py-2 pr-3 text-left font-medium">Indicador</th>
-                    <th className="px-3 py-2 text-right font-medium">{ano - 1}</th>
-                    <th className="px-3 py-2 text-right font-medium">% receita</th>
-                    <th className="px-3 py-2 text-right font-medium">{ano}</th>
-                    <th className="px-3 py-2 text-right font-medium">% receita</th>
-                    <th className="px-3 py-2 text-right font-medium">Variação</th>
-                    <th className="py-2 pl-3 text-right font-medium">Var. %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cascata.map((l) => {
-                    const resultado = l.tipo === 'resultado'
-                    const pctRec = (v: number, rec: number) => (rec > 0 ? formatPercent((v / rec) * 100) : '—')
-                    const diff = l.atual - l.anterior
-                    return (
-                      <FenixTr
-                        key={l.key}
-                        fenix={fenixAlvo(`dre.${l.key}`, () => explicarCaixaLinhaDre(fenixCtx, l))}
-                        className={cn(
-                          'border-b border-slate-100 tabular-nums',
-                          resultado && 'bg-slate-50 font-semibold text-slate-900',
-                          l.tipo === 'receita' && 'font-semibold text-slate-900',
-                          l.tipo === 'saida' && 'text-slate-600',
-                        )}
-                      >
-                        <td className="whitespace-nowrap py-2 pr-3 text-left">{l.label}</td>
-                        <td className={cn('whitespace-nowrap px-3 py-2 text-right', l.anterior < 0 && 'text-rose-700')}>
-                          {formatCurrency(l.anterior)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-slate-500">
-                          {pctRec(l.anterior, anterior.receita)}
-                        </td>
-                        <td className={cn('whitespace-nowrap px-3 py-2 text-right', l.atual < 0 && 'text-rose-700')}>
-                          {formatCurrency(l.atual)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-slate-500">
-                          {pctRec(l.atual, atual.receita)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-right text-xs">
-                          {diff > 0 ? '+' : diff < 0 ? '−' : ''}
-                          {formatCurrency(Math.abs(diff))}
-                        </td>
-                        <td className="whitespace-nowrap py-2 pl-3 text-right text-xs">
-                          <Variacao atual={l.atual} anterior={l.anterior} saida={l.tipo === 'saida'} />
-                        </td>
-                      </FenixTr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <p className="mt-3 text-[11px] leading-snug text-slate-400">
-              Resultado Operacional de Caixa ≈ EBITDA em regime de caixa. Fluxo de Caixa Livre = resultado operacional
-              após investimentos (CAPEX), movimentações financeiras e deduções. Geração de Caixa Líquida = o que sobrou
-              após a distribuição aos sócios. Repasses a terceiros e transferências entre contas ficam fora da conta.
-            </p>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[760px] text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+                        <th className="py-2 pr-3 text-left font-medium">Indicador</th>
+                        <th className="px-3 py-2 text-right font-medium">{ano - 1}</th>
+                        <th className="px-3 py-2 text-right font-medium">% rec. líquida</th>
+                        <th className="px-3 py-2 text-right font-medium">{ano}</th>
+                        <th className="px-3 py-2 text-right font-medium">% rec. líquida</th>
+                        <th className="px-3 py-2 text-right font-medium">Variação</th>
+                        <th className="py-2 pl-3 text-right font-medium">Var. %</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dre.map((l) => {
+                        const resultado = l.tipo === 'resultado'
+                        const abertura = l.tipo === 'abertura'
+                        const liquida = linha('receita_liquida')
+                        const pctLiquida = (v: number | null, base: number | null) => {
+                          const p = pctReceitaLiquida(v, base)
+                          return p == null ? '—' : formatPercent(p)
+                        }
+                        const diff = l.atual == null || l.anterior == null ? null : l.atual - l.anterior
+                        return (
+                          <FenixTr
+                            key={l.key}
+                            fenix={fenixAlvo(`dre.${l.key}`, () => explicarCaixaLinhaDre(fenixCtx, l))}
+                            className={cn(
+                              'border-b border-slate-100 tabular-nums',
+                              resultado && 'bg-slate-50 font-semibold text-slate-900',
+                              l.tipo === 'receita' && 'font-semibold text-slate-900',
+                              l.tipo === 'saida' && 'text-slate-600',
+                              abertura && 'text-xs text-slate-500',
+                            )}
+                          >
+                            <td className={cn('py-2 pr-3 text-left', abertura ? 'pl-5' : 'whitespace-nowrap')}>{l.label}</td>
+                            <td className={cn('whitespace-nowrap px-3 py-2 text-right', (l.anterior ?? 0) < 0 && 'text-rose-700')}>
+                              {valorLinha(l.anterior)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-slate-500">
+                              {pctLiquida(l.anterior, liquida.anterior)}
+                            </td>
+                            <td className={cn('whitespace-nowrap px-3 py-2 text-right', (l.atual ?? 0) < 0 && 'text-rose-700')}>
+                              {valorLinha(l.atual)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right text-xs text-slate-500">
+                              {pctLiquida(l.atual, liquida.atual)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-right text-xs">
+                              {diff == null ? '—' : `${diff > 0 ? '+' : diff < 0 ? '−' : ''}${formatCurrency(Math.abs(diff))}`}
+                            </td>
+                            <td className="whitespace-nowrap py-2 pl-3 text-right text-xs">
+                              <Variacao atual={l.atual} anterior={l.anterior} saida={l.tipo === 'saida' || abertura} />
+                            </td>
+                          </FenixTr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="mt-3 text-[11px] leading-snug text-slate-400">
+                  As despesas entre a Receita Bruta e o EBITDA somam o OPEX do gráfico acima. IRPJ e CSLL não têm valor próprio no Simples: estão dentro
+                  do DAS, na linha de impostos e taxas. Depreciação e despesas financeiras, em branco nas planilhas do DL, não têm lançamento no SIOE.
+                  Repasses a terceiros e transferências entre contas ficam fora da conta.
+                </p>
+              </>
+            )}
           </section>
         </>
       )}

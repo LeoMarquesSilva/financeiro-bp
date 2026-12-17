@@ -286,4 +286,21 @@ export type ReceitaResultadoCaixaMesRow = {
   deducoes: number
   repasses: number
   transferencias: number
+  /** Conta corrente de clientes, já retirada das outras colunas (ver `tirarCompensacao`). */
+  compensacao: number
+}
+
+/** Despesas do mês pelos blocos do DRE, com as comissões à parte. Sem os impostos e taxas pagos. */
+export type ReceitaDreBlocosMesRow = {
+  ano: number
+  mes: number
+  /** Áreas jurídicas. */
+  areas: number
+  /** Operações Legais. */
+  controladoria: number
+  /** Facilities, Financeiro, Marketing, RH, TI e Comercial. */
+  estrutura: number
+  /** Pró-labore dos sócios, conta corrente de clientes e afins. */
+  outros: number
+  comissoes: number
 }

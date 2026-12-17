@@ -7,3 +7,11 @@ export function useReceitaResultadoCaixa(ano: number) {
     queryFn: () => receitaService.fetchResultadoCaixaMensal(ano),
   })
 }
+
+/** Despesas do DRE por bloco (ano e ano anterior). */
+export function useReceitaDreBlocos(ano: number) {
+  return useQuery({
+    queryKey: ['receita', 'dre-blocos', ano],
+    queryFn: () => receitaService.fetchDreBlocosMensais(ano),
+  })
+}
