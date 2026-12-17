@@ -17,7 +17,7 @@ import {
   type InadimplenciaFenixContexto,
   type ResultadoCaixaFenixContexto,
 } from '../src/features/receita/fenix/receitaSecoesFenix.ts'
-import { buildCascataResultado, somarResultadoCaixa } from '../src/features/receita/utils/receitaResultadoCaixa.ts'
+import { buildDre, dreRealizado, somarDreBlocos, somarResultadoCaixa } from '../src/features/receita/utils/receitaResultadoCaixa.ts'
 import {
   explicarTimesheetGrupos,
   explicarTimesheetHoras,
@@ -36,6 +36,7 @@ import type { FenixExplicacao, FenixLinha } from '../src/shared/fenix/fenix.type
 import type {
   GestaoVistaMesRow,
   GestaoVistaResumo,
+  ReceitaDreBlocosMesRow,
   ReceitaResultadoCaixaMesRow,
 } from '../src/features/receita/types/receita.types.ts'
 
@@ -304,6 +305,7 @@ function rowsCaixa(): ReceitaResultadoCaixaMesRow[] {
         deducoes: 1_234.56,
         repasses: 8_000,
         transferencias: mes === 5 ? 50_000 : 0,
+        compensacao: 0,
       })
     }
   }
@@ -312,14 +314,21 @@ function rowsCaixa(): ReceitaResultadoCaixaMesRow[] {
 
 function ctxCaixa(): ResultadoCaixaFenixContexto {
   const rows = rowsCaixa()
+  const blocos: ReceitaDreBlocosMesRow[] = rows.map((l) => ({
+    ano: l.ano, mes: l.mes, areas: 250_000.11, controladoria: 60_000, estrutura: 90_000.5, outros: 130_000, comissoes: 12_345.67,
+  }))
+  const atual = somarResultadoCaixa(rows, 2026, 1, 11)
+  const anterior = somarResultadoCaixa(rows, 2025, 1, 11)
   return {
     ano: 2026,
     mesIni: 1,
     mesFim: 11,
     parcial: true,
     rows,
-    atual: somarResultadoCaixa(rows, 2026, 1, 11),
-    anterior: somarResultadoCaixa(rows, 2025, 1, 11),
+    blocos,
+    dre: buildDre(dreRealizado(atual, somarDreBlocos(blocos, 2026, 1, 11)), dreRealizado(anterior, somarDreBlocos(blocos, 2025, 1, 11))),
+    atual,
+    anterior,
   }
 }
 
@@ -336,21 +345,21 @@ test('Custos › Receita Bruta: meses somam o card e compara com o ano anterior'
   assert.ok(temRegra(e, 'data de pagamento'))
 })
 
-test('Custos › resultados da cascata fecham com a linha da tabela', () => {
+test('Custos › subtotais do DRE fecham com a linha da tabela', () => {
   const c = ctxCaixa()
-  const cascata = buildCascataResultado(c.atual, c.anterior)
-  for (const key of ['resultado_operacional', 'fluxo_caixa_livre', 'geracao_caixa_liquida'] as const) {
-    const linha = cascata.find((l) => l.key === key)!
+  for (const key of ['receita_liquida', 'margem', 'resultado_operacional', 'resultado', 'fluxo_caixa_livre', 'geracao_caixa_liquida'] as const) {
+    const linha = c.dre.find((l) => l.key === key)!
     const e = explicarCaixaResultado(c, linha)
-    assert.equal(somaCentavos(parcelas(e.conta)), Math.round(linha.atual * 100), key)
+    assert.equal(somaCentavos(parcelas(e.conta)), Math.round(linha.atual! * 100), key)
     assert.equal(totais(e.conta)[0]?.numero, linha.atual, key)
-    assert.ok(infos(e.conta).some((l) => l.rotulo === linha.margem), key)
+    if (linha.margem) assert.ok(infos(e.conta).some((l) => l.rotulo === linha.margem), key)
     assert.ok(temRegra(e, 'Repasses a terceiros'), key)
   }
-  const gcl = explicarCaixaResultado(c, cascata.find((l) => l.key === 'geracao_caixa_liquida')!)
-  assert.equal(parcelas(gcl.conta).length, 6)
-  assert.equal(parcelas(gcl.conta)[5]?.rotulo, 'Distribuição de lucros aos sócios')
-  assert.equal(parcelas(gcl.conta)[5]?.operador, '−')
+  // EBITDA é receita − OPEX, como antes de abrir o DRE.
+  const ebitda = c.dre.find((l) => l.key === 'resultado_operacional')!.atual!
+  assert.equal(Math.round(ebitda * 100), Math.round((c.atual.receita - c.atual.opex) * 100))
+  const gcl = explicarCaixaResultado(c, c.dre.find((l) => l.key === 'geracao_caixa_liquida')!)
+  assert.deepEqual(parcelas(gcl.conta).map((p) => [p.rotulo, p.operador]), [['Fluxo de Caixa Livre', undefined], ['Distribuição de lucros aos sócios', '−']])
   serializavel(gcl)
 })
 
@@ -363,10 +372,13 @@ test('Custos › saídas fora do OPEX e linhas da DRE', () => {
   const d = explicarCaixaSaida(c, 'distribuicao')
   assert.equal(somaCentavos(parcelas(d.conta)), Math.round(c.atual.distribuicao * 100))
   assert.ok(temRegra(d, 'Geração de Caixa Líquida'))
-  const cascata = buildCascataResultado(c.atual, c.anterior)
-  for (const l of cascata) {
+  for (const l of c.dre) {
     const e = explicarCaixaLinhaDre(c, l)
-    assert.equal(totais(e.conta)[0]?.numero, l.atual, l.key)
+    if (l.atual == null) assert.equal(e.valor, '—', l.key)
+    else {
+      assert.equal(totais(e.conta)[0]?.numero, l.atual, l.key)
+      assert.equal(somaCentavos(parcelas(e.conta)), Math.round(l.atual * 100), l.key)
+    }
   }
 })
 

@@ -10,14 +10,14 @@ import { RECEITA_META_INADIMPLENCIA_PCT } from '@/features/receita/constants'
 import {
   ANO_ALVO,
   useCenarioMutations,
+  useDadosCarteira,
   usePlanBases,
   usePlanCenarios,
   usePlanInadimplencia,
   usePlanInadimplenciaPeriodo,
 } from '../hooks/usePlanejamento'
 import { carregarIndicadoresEscritorio } from '../hooks/useIndicadores'
-import { taxaEfetivaEscritorio } from '../utils/planejamentoBase'
-import { normalizarPremissas, premissasPadrao, simular, linhasMetasOficiais, type Premissas } from '../utils/planejamentoCalc'
+import { ALIQUOTA_INICIAL_PCT, normalizarPremissas, premissasPadrao, simular, linhasMetasOficiais, type Premissas } from '../utils/planejamentoCalc'
 import { historico25a26, modelosCenario, type ModeloCenario } from '../utils/planejamentoModelos'
 import { resumoInadimplencia } from '../utils/inadimplenciaResumo'
 import { linhasMetasOperacionais } from '../utils/indicadoresOperacionais'
@@ -31,6 +31,9 @@ import { OperacionalTab } from '../components/OperacionalTab'
 import { PessoasTab } from '../components/PessoasTab'
 import { SimuladorTab } from '../components/SimuladorTab'
 
+/** Cenário salvo em que a aba Metas 2027 abre enquanto não há meta oficial. */
+const CENARIO_INICIAL = 'Proposta 15/12'
+
 type Confirmacao = { titulo: string; texto: string; rotulo: string; destrutivo?: boolean; acao: () => Promise<void> }
 
 /**
@@ -40,6 +43,7 @@ type Confirmacao = { titulo: string; texto: string; rotulo: string; destrutivo?:
 export function PlanejamentoPage() {
   const qc = useQueryClient()
   const bases = usePlanBases()
+  const carteira = useDadosCarteira(bases.ultimoMesFechado)
   const inadMes26 = usePlanInadimplencia(2026)
   const inadPer26 = usePlanInadimplenciaPeriodo(2026)
   const inadPer25 = usePlanInadimplenciaPeriodo(2025)
@@ -57,7 +61,7 @@ export function PlanejamentoPage() {
   const mut = useCenarioMutations(ANO_ALVO)
   const cenarios: PlanCenarioRow[] = useMemo(() => cenariosQ.data ?? [], [cenariosQ.data])
 
-  const [aba, setAba] = useState('receita')
+  const [aba, setAba] = useState('metas')
   const [cenarioId, setCenarioId] = useState<string | null>(null)
   const [nome, setNome] = useState('Cenário base')
   const [premissas, setPremissas] = useState<Premissas | null>(null)
@@ -70,7 +74,7 @@ export function PlanejamentoPage() {
   const padrao = useMemo(() => {
     if (!bases.real2026 || !bases.fechados) return null
     return premissasPadrao({
-      aliquotaPct: taxaEfetivaEscritorio(bases.real2026, bases.fechados) * 100,
+      aliquotaPct: ALIQUOTA_INICIAL_PCT,
       inadimplenciaMetaPct: RECEITA_META_INADIMPLENCIA_PCT,
     })
   }, [bases.real2026, bases.fechados])
@@ -79,7 +83,10 @@ export function PlanejamentoPage() {
     () => (bases.base2025 && bases.base2026 ? historico25a26(bases.base2025, bases.base2026) : null),
     [bases.base2025, bases.base2026],
   )
-  const modelos = useMemo(() => (historico && padrao ? modelosCenario(historico, padrao) : []), [historico, padrao])
+  const modelos = useMemo(
+    () => (historico && padrao && bases.base2026 ? modelosCenario(historico, padrao, bases.base2026) : []),
+    [historico, padrao, bases.base2026],
+  )
 
   const carregarModelo = useCallback((m: ModeloCenario) => {
     setCenarioId(null)
@@ -103,7 +110,8 @@ export function PlanejamentoPage() {
 
   useEffect(() => {
     if (iniciado || !padrao || cenariosQ.isLoading) return
-    const inicial = cenarios.find((c) => c.oficial) ?? cenarios[0] ?? null
+    // Meta oficial; sem ela, a proposta das apresentações de 15/12; sem ela, o cenário salvo mais recente.
+    const inicial = cenarios.find((c) => c.oficial) ?? cenarios.find((c) => c.nome === CENARIO_INICIAL) ?? cenarios[0] ?? null
     if (inicial) abrir(inicial)
     else {
       // Sem cenário salvo: começa pelo cenário pronto "Manter o ritmo" (repete o crescimento 25→26).
@@ -240,6 +248,7 @@ export function PlanejamentoPage() {
         resultado,
         indicadores,
         inadimplencia,
+        carteira: carteira.dados,
       })
     } catch (e) {
       toast.error(`Não foi possível gerar o Excel: ${e instanceof Error ? e.message : String(e)}`)
@@ -295,12 +304,12 @@ export function PlanejamentoPage() {
       ) : (
         <Tabs value={aba} onValueChange={setAba}>
           <TabsList className="inline-flex h-auto flex-row flex-wrap items-stretch gap-0.5 p-1">
+            <TabsTrigger value="metas">Metas 2027</TabsTrigger>
             <TabsTrigger value="receita">Receita</TabsTrigger>
             <TabsTrigger value="margem">Margem de contribuição</TabsTrigger>
             <TabsTrigger value="opex">OPEX e Inadimplência</TabsTrigger>
             <TabsTrigger value="operacional">Operacional</TabsTrigger>
             <TabsTrigger value="pessoas">Pessoas</TabsTrigger>
-            <TabsTrigger value="metas">Metas 2027</TabsTrigger>
           </TabsList>
 
           <TabsContent value="receita" className="mt-4">
@@ -324,7 +333,7 @@ export function PlanejamentoPage() {
             <OperacionalTab ultimoMesFechado={bases.ultimoMesFechado} operacionais={premissas!.operacionais} nomeCenario={nome} />
           </TabsContent>
           <TabsContent value="pessoas" className="mt-4">
-            <PessoasTab ultimoMesFechado={bases.ultimoMesFechado} premissas={premissas!} nomeCenario={nome} />
+            <PessoasTab ultimoMesFechado={bases.ultimoMesFechado} premissas={premissas!} resultado={resultado!} nomeCenario={nome} />
           </TabsContent>
           <TabsContent value="metas" className="mt-4">
             <SimuladorTab
@@ -334,6 +343,7 @@ export function PlanejamentoPage() {
               premissas={premissas!}
               onPremissas={setPremissas}
               resultado={resultado!}
+              carteira={carteira}
               cenarios={cenarios}
               cenarioId={cenarioId}
               nome={nome}

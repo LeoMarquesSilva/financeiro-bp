@@ -6,9 +6,15 @@ import { useReceitaMeDados } from '@/features/receita/hooks/useReceitaMe'
 import { calcularAreaMe, type ReceitaMeAreaCalc } from '@/features/receita/utils/receitaMeCalc'
 import { RECEITA_ME_AREAS, RECEITA_ME_OUTRAS_KEY } from '@/features/receita/utils/receitaMeLabels'
 import { receitaService } from '@/features/receita/services/receitaService'
+import type { ReceitaComissaoRow } from '@/features/receita/utils/receitaResultadoCaixa'
+import type { ReceitaDinheiroNovoRow, ReceitaResultadoCaixaMesRow } from '@/features/receita/types/receita.types'
+import { buildDinheiroNovoContratos, restringirContratosArea } from '@/features/receita/utils/receitaDinheiroNovo'
+import { departamentoNormKey } from '@/features/receita/utils/receitaColunasChart'
+import { dlService } from '@/features/dl/services/dlService'
+import type { DlGestor } from '@/features/dl/types/dl.types'
 import { opexService } from '@/features/opex/services/opexService'
 import { eficienciaService } from '@/features/eficiencia/services/eficienciaService'
-import type { OpexDashboard } from '@/features/opex/types/opex.types'
+import type { OpexDashboard, OpexLancamentoRow } from '@/features/opex/types/opex.types'
 import type { EficienciaOverview, NpsKpi } from '@/features/eficiencia/types/eficiencia.types'
 import { planejamentoService } from '../services/planejamentoService'
 import type {
@@ -29,14 +35,20 @@ import type {
 import {
   aplicarAjusteReceita,
   estimarImpostoPelaTaxa,
+  headcountAtual,
   mePorAreaPlanejamento,
   montarBaseRealizada,
   projetarAno,
   type BaseAno,
 } from '../utils/planejamentoBase'
-import type { AreaKey } from '../utils/areasPlanejamento'
+import { AREAS_2027, soma, type AreaKey } from '../utils/areasPlanejamento'
+import { montarFolhaBonus, type FolhaBonus } from '../utils/planejamentoBonus'
+import type { DadosCarteira } from '../utils/planejamentoCarteira'
+import { montarTitulosCusto, type PlanPagamentoRow } from '../utils/planejamentoTitulos'
 import type { LinhaRateio } from '../utils/rateioTitulo'
 import type { DadosOpsLegais } from '../utils/indicadoresOperacionais'
+
+export type PlanPagamentos = { pagamentos: PlanPagamentoRow[]; contasPessoas: string[] }
 
 /** `src/vite-env.d.ts` declara o react-query sem tipos: os retornos são tipados aqui. */
 type Q<T> = { data: T | undefined; isLoading: boolean; error: unknown; refetch: () => unknown; isFetching: boolean }
@@ -124,6 +136,25 @@ export function usePlanOpexBlocos(ano: number): Q<PlanOpexBlocosRow[]> {
   return useQuery({ queryKey: [...K, 'opex-blocos', ano], queryFn: () => planejamentoService.opexBlocos(ano), staleTime: STALE })
 }
 
+/** Resultado de caixa real (Receita › Custos): traz o ano e o ano anterior. */
+export function usePlanResultadoCaixa(ano: number): Q<ReceitaResultadoCaixaMesRow[]> {
+  return useQuery({
+    queryKey: [...K, 'resultado-caixa', ano],
+    queryFn: () => receitaService.fetchResultadoCaixaMensal(ano),
+    staleTime: STALE,
+  })
+}
+
+/** Comissões pagas por mês e departamento: traz o ano e o ano anterior. */
+export function usePlanComissoes(ano: number): Q<ReceitaComissaoRow[]> {
+  return useQuery({ queryKey: [...K, 'comissoes', ano], queryFn: () => receitaService.fetchComissoesMensais(ano), staleTime: STALE })
+}
+
+/** Títulos pagos no ano, para abrir o DRE por centro de custo. Só carrega quando uma linha é aberta. */
+export function usePlanPagamentos(ano: number, enabled: boolean): Q<PlanPagamentos> {
+  return useQuery({ queryKey: [...K, 'pagamentos', ano], queryFn: () => planejamentoService.pagamentosAno(ano), staleTime: STALE, enabled })
+}
+
 export function usePlanPessoas(ano: number): Q<PlanPessoasRow[]> {
   return useQuery({ queryKey: [...K, 'pessoas', ano], queryFn: () => planejamentoService.pessoasMensal(ano), staleTime: STALE })
 }
@@ -139,6 +170,51 @@ export function usePlanPrevisto(ano: number): Q<Array<{ mes: number; departament
     queryFn: () => receitaService.fetchPrevistoPorDepartamento(ano),
     staleTime: STALE,
   })
+}
+
+/** Dinheiro novo do ano: a mesma consulta (e a mesma chave) do gráfico "Dinheiro novo" da Receita. */
+export function usePlanDinheiroNovo(ano: number): Q<ReceitaDinheiroNovoRow[]> {
+  return useQuery({
+    queryKey: ['receita', 'dinheiro-novo', ano],
+    queryFn: () => receitaService.fetchDinheiroNovo(ano),
+    staleTime: STALE,
+  })
+}
+
+/**
+ * Carteira 2027 do VIOS, dinheiro novo de 2026 e profissionais por área, para comparar com a meta.
+ * O dinheiro novo usa as funções do gráfico da Receita: os números são os mesmos.
+ */
+export function useDadosCarteira(ultimoMesFechado: number): { dados: DadosCarteira | null; erro: unknown; carregando: boolean } {
+  const previsto = usePlanPrevisto(ANO_ALVO)
+  const dinheiro = usePlanDinheiroNovo(ANO_ATUAL)
+  const pessoas = usePlanPessoas(ANO_ATUAL)
+  const dados = useMemo<DadosCarteira | null>(() => {
+    if (!previsto.data || !dinheiro.data || pessoas.isLoading) return null
+    const recebidos = buildDinheiroNovoContratos(dinheiro.data, 'recebido')
+    const faturados = buildDinheiroNovoContratos(dinheiro.data, 'faturado')
+    const out: DadosCarteira = { carteira: {}, carteiraSemArea: 0, dinheiroNovo: {}, dinheiroNovoSemArea: 0, profissionais: {} }
+    for (const a of AREAS_2027) {
+      const norm = departamentoNormKey(a.departamento)
+      const rec = restringirContratosArea(recebidos, norm)
+      const fat = restringirContratosArea(faturados, norm)
+      out.carteira[a.key] = soma(previsto.data.filter((r) => departamentoNormKey(r.departamento) === norm).map((r) => r.total))
+      out.dinheiroNovo[a.key] = {
+        recebido: soma(rec.map((c) => c.valorAno)),
+        faturado: soma(fat.map((c) => c.valorAno)),
+        receitas: rec.length,
+      }
+      out.profissionais[a.key] = headcountAtual(pessoas.data, a.key, ultimoMesFechado)
+    }
+    out.carteiraSemArea = soma(previsto.data.map((r) => r.total)) - soma(Object.values(out.carteira))
+    out.dinheiroNovoSemArea = soma(recebidos.map((c) => c.valorAno)) - soma(Object.values(out.dinheiroNovo).map((d) => d.recebido))
+    return out
+  }, [previsto.data, dinheiro.data, pessoas.data, pessoas.isLoading, ultimoMesFechado])
+  return {
+    dados,
+    erro: previsto.error ?? dinheiro.error ?? null,
+    carregando: previsto.isLoading || dinheiro.isLoading || pessoas.isLoading,
+  }
 }
 
 export function usePlanOpexDashboard(ano: number): Q<OpexDashboard> {
@@ -257,6 +333,19 @@ export function usePlanMe2026() {
   }
 }
 
+/** Lançamentos de OPEX do ano (pessoa a pessoa): base das despesas de 2027 por conta e da premissa de bônus. */
+export function usePlanLancamentos(ano: number): Q<OpexLancamentoRow[]> {
+  return useQuery({ queryKey: [...K, 'lancamentos', ano], queryFn: () => opexService.fetchLancamentosPeriodo(ano), staleTime: STALE })
+}
+
+export function usePlanGestores(ano: number): Q<DlGestor[]> {
+  return useQuery({ queryKey: [...K, 'gestores', ano], queryFn: () => dlService.fetchGestores(ano), staleTime: STALE })
+}
+
+export function usePlanContasPessoas(): Q<string[]> {
+  return useQuery({ queryKey: [...K, 'contas-pessoas'], queryFn: () => planejamentoService.contasPessoas(), staleTime: STALE })
+}
+
 /** Bases 2025 e 2026 (2026 com ME/projeção e 2025 com imposto estimado). */
 export function usePlanBases() {
   const m25 = usePlanMargem(ANO_ANTERIOR)
@@ -265,21 +354,50 @@ export function usePlanBases() {
   const o26 = usePlanOpexBlocos(ANO_ATUAL)
   // Ajuste provisório da receita 2025 (controle financeiro − VIOS) até o VIOS ser corrigido.
   const aj25 = usePlanReceitaAjustes(ANO_ANTERIOR)
+  const cx = usePlanResultadoCaixa(ANO_ATUAL)
+  const com = usePlanComissoes(ANO_ATUAL)
   const me = usePlanMe2026()
   const fechado = ultimoMesFechado(ANO_ATUAL)
+  const lanc = usePlanLancamentos(ANO_ATUAL)
+  const gestores = usePlanGestores(ANO_ATUAL)
+  const pessoas = usePlanPessoas(ANO_ATUAL)
+  const contasPessoas = usePlanContasPessoas()
+  // Sem os lançamentos, o planejamento abre normalmente, mas o bônus some e as despesas repetem 2026 por bloco (a tela avisa).
+  const folhaCarregando = lanc.isLoading || gestores.isLoading || pessoas.isLoading || contasPessoas.isLoading
+  // Uma folha por mês fechado: a premissa do mês-base escolhe qual entra no bônus.
+  const folhas = useMemo(() => {
+    if (!lanc.data || !gestores.data) return []
+    const areasSemEquipe = pessoas.data ? AREAS_2027.map((a) => a.key).filter((k) => headcountAtual(pessoas.data, k, fechado) === 0) : []
+    const { data: lancamentos } = lanc
+    const { data: doDl } = gestores
+    return Array.from({ length: fechado }, (_, i) =>
+      montarFolhaBonus({ lancamentos, gestores: doDl, ultimoMesFechado: fechado, mes: i + 1, areasSemEquipe }),
+    ).filter((f): f is FolhaBonus => f != null)
+  }, [lanc.data, gestores.data, pessoas.data, fechado])
+  const titulos = useMemo(
+    () =>
+      lanc.data && contasPessoas.data
+        ? montarTitulosCusto(
+            lanc.data.map((l) => ({ ...l, mes: l.mes_pagamento ?? 0, valor: Math.abs(l.valor_realizado) })),
+            fechado,
+            contasPessoas.data,
+          )
+        : null,
+    [lanc.data, contasPessoas.data, fechado],
+  )
 
   const bases = useMemo(() => {
-    if (!m25.data || !m26.data || !o25.data || !o26.data || !aj25.data) return null
-    const real26 = montarBaseRealizada(ANO_ATUAL, m26.data, o26.data)
+    if (!m25.data || !m26.data || !o25.data || !o26.data || !aj25.data || !cx.data || !com.data || folhaCarregando) return null
+    const real26 = montarBaseRealizada(ANO_ATUAL, m26.data, o26.data, cx.data, com.data)
     const fechados = Array.from({ length: fechado }, (_, i) => i + 1)
     const mePlan: Record<AreaKey, Record<number, number>> = mePorAreaPlanejamento(me.mePorReceitaKey, real26, fechados)
-    const base2026: BaseAno = projetarAno(real26, fechado, mePlan)
-    const real25 = aplicarAjusteReceita(montarBaseRealizada(ANO_ANTERIOR, m25.data, o25.data), aj25.data)
+    const base2026: BaseAno = { ...projetarAno(real26, fechado, mePlan), folha: folhas[folhas.length - 1] ?? null, folhas, titulos }
+    const real25 = aplicarAjusteReceita(montarBaseRealizada(ANO_ANTERIOR, m25.data, o25.data, cx.data, com.data), aj25.data)
     const base2025 = estimarImpostoPelaTaxa(real25, real26, fechados)
     return { base2025, base2026, real2026: real26, mePlan, fechados }
-  }, [m25.data, m26.data, o25.data, o26.data, aj25.data, me.mePorReceitaKey, fechado])
+  }, [m25.data, m26.data, o25.data, o26.data, aj25.data, cx.data, com.data, me.mePorReceitaKey, fechado, folhas, titulos, folhaCarregando])
 
-  const consultas = [m25, m26, o25, o26, aj25]
+  const consultas = [m25, m26, o25, o26, aj25, cx, com]
   return {
     ...bases,
     me,
@@ -288,9 +406,9 @@ export function usePlanBases() {
     margem2026: m26.data ?? [],
     opex2025: o25.data ?? [],
     opex2026: o26.data ?? [],
-    isLoading: consultas.some((q) => q.isLoading) || me.isLoading || !me.pronto,
+    isLoading: consultas.some((q) => q.isLoading) || me.isLoading || !me.pronto || folhaCarregando,
     error: consultas.find((q) => q.error)?.error ?? me.error ?? null,
-    refetch: () => consultas.forEach((q) => void q.refetch()),
+    refetch: () => [...consultas, lanc, gestores, contasPessoas].forEach((q) => void q.refetch()),
   }
 }
 

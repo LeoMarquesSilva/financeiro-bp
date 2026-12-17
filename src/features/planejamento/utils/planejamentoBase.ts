@@ -1,7 +1,8 @@
 /**
  * Base mensal por área de um ano (2025 ou 2026), montada a partir das RPCs do planejamento.
  *
- * - Margem de contribuição = receita − imposto − pessoas − demais OPEX da área − Controladoria.
+ * - Margem de contribuição = receita − imposto − comissões − pessoas − demais OPEX da área − Controladoria,
+ *   na ordem do DRE do DL (receita líquida = receita − imposto − comissões).
  * - 2026: meses depois do último mês fechado são projetados — receita pela Melhor Estimativa,
  *   imposto pela taxa efetiva da área no ano, custos repetindo o último mês fechado.
  * - 2025: o VIOS não tem número de NF em 2025 (99% "N/A"), então o imposto pela regra do DL
@@ -10,15 +11,23 @@
  *
  * Funções puras (imports com .ts) para rodar com `node --test`.
  */
-import { AREA_KEYS, SEM_AREA_KEY, areaEncerrada, soma, zeros12, type AreaKey } from './areasPlanejamento.ts'
-import type { PlanMargemRow, PlanOpexBlocosRow, PlanReceitaAjusteRow } from '../types.ts'
+import { AREA_KEYS, AREAS_PLANEJAMENTO, SEM_AREA_KEY, areaEncerrada, soma, zeros12, type AreaKey } from './areasPlanejamento.ts'
+import { caixaRealizada, projetarCaixa, type CaixaAno } from './planejamentoCaixa.ts'
+import type { FolhaBonus } from './planejamentoBonus.ts'
+import type { TituloCusto } from './planejamentoTitulos.ts'
+import type { ReceitaResultadoCaixaMesRow } from '../../receita/types/receita.types.ts'
+import { blocoDreDoDepartamento, type ReceitaComissaoRow } from '../../receita/utils/receitaResultadoCaixa.ts'
+import type { PlanMargemRow, PlanOpexBlocosRow, PlanPessoasRow, PlanReceitaAjusteRow } from '../types.ts'
 
 export type BaseArea = {
   receita: number[]
   impostos: number[]
   /** Imposto pela regra do DL (alíquota × receita com NF). */
   impostosNf: number[]
+  /** Comissões pagas (contas 4.1). */
+  comissoes: number[]
   pessoas: number[]
+  /** Outras despesas da área, sem as comissões. */
   demais: number[]
   controladoria: number[]
   /** Folha de 2025 que veio de "Facilities" para a área pelo nome da pessoa. */
@@ -34,8 +43,10 @@ export type BaseAno = {
   controladoriaTotal: number[]
   /** Facilities, Financeiro, Marketing, RH, TI e Comercial. */
   estrutura: number[]
-  /** Sócios, conta corrente de clientes e departamentos sem bloco. */
+  /** Sócios e departamentos sem bloco. A conta corrente de clientes fica fora (compensação). */
   outros: number[]
+  /** Comissões lançadas fora das áreas (entram no DRE do escritório, sem área). */
+  comissoesSemArea: number[]
   pessoasSemMatch: number[]
   /** Meses projetados (não realizados). */
   projetado: boolean[]
@@ -48,6 +59,17 @@ export type BaseAno = {
    * Existe em 2025 até o VIOS ser corrigido; nulo quando não há ajuste.
    */
   ajusteReceita?: AjusteReceita | null
+  /**
+   * Resultado de caixa do escritório com as linhas do resultado real (Receita › Custos).
+   * Nos meses realizados a receita é a do VIOS, sem o ajuste provisório de 2025.
+   */
+  caixa: CaixaAno
+  /** Folha mensal e bônus pago em 2026, para a premissa de bônus (null = sem dados). */
+  folha?: FolhaBonus | null
+  /** A mesma folha em cada mês fechado, para a premissa do mês-base. */
+  folhas?: FolhaBonus[]
+  /** Títulos de custo dos meses fechados, que formam a projeção de 2027 por conta (null = não carregou). */
+  titulos?: TituloCusto[] | null
 }
 
 export type AjusteReceita = {
@@ -63,6 +85,7 @@ function baseAreaVazia(): BaseArea {
     receita: zeros12(),
     impostos: zeros12(),
     impostosNf: zeros12(),
+    comissoes: zeros12(),
     pessoas: zeros12(),
     demais: zeros12(),
     controladoria: zeros12(),
@@ -70,7 +93,13 @@ function baseAreaVazia(): BaseArea {
   }
 }
 
-export function montarBaseRealizada(ano: number, margem: readonly PlanMargemRow[], opex: readonly PlanOpexBlocosRow[]): BaseAno {
+export function montarBaseRealizada(
+  ano: number,
+  margem: readonly PlanMargemRow[],
+  opex: readonly PlanOpexBlocosRow[],
+  resultadoCaixa: readonly ReceitaResultadoCaixaMesRow[] = [],
+  comissoes: readonly ReceitaComissaoRow[] = [],
+): BaseAno {
   const areas = Object.fromEntries(AREA_KEYS.map((k) => [k, baseAreaVazia()])) as Record<AreaKey, BaseArea>
   const semArea = zeros12()
   const origemControladoria = Array.from({ length: 12 }, () => '')
@@ -104,6 +133,23 @@ export function montarBaseRealizada(ano: number, margem: readonly PlanMargemRow[
     outros[i] = Number(r.outros) || 0
     pessoasSemMatch[i] = Number(r.pessoas_sem_match) || 0
   }
+  // As comissões vêm dentro das despesas do departamento: saem de lá e ficam em linha própria.
+  const comissoesSemArea = zeros12()
+  const foraDasAreas = { controladoria: controladoriaTotal, estrutura, outros }
+  for (const c of comissoes) {
+    const i = c.mes - 1
+    if (c.ano !== ano || i < 0 || i > 11) continue
+    const area = AREAS_PLANEJAMENTO.find((a) => a.departamento === c.departamento)
+    if (area) {
+      areas[area.key].comissoes[i] += c.valor
+      areas[area.key].demais[i] -= c.valor
+      continue
+    }
+    const bloco = blocoDreDoDepartamento(c.departamento)
+    comissoesSemArea[i] += c.valor
+    if (bloco !== 'areas') foraDasAreas[bloco][i] -= c.valor
+  }
+  const areasSomadas = somarSeries(areas)
   return {
     ano,
     areas,
@@ -111,10 +157,19 @@ export function montarBaseRealizada(ano: number, margem: readonly PlanMargemRow[
     controladoriaTotal,
     estrutura,
     outros,
+    comissoesSemArea,
     pessoasSemMatch,
     projetado: Array.from({ length: 12 }, () => false),
     impostoEstimado: false,
     origemControladoria,
+    caixa: caixaRealizada(ano, resultadoCaixa, {
+      comissoes: areasSomadas.comissoes.map((v, i) => v + comissoesSemArea[i]),
+      pessoas: areasSomadas.pessoas,
+      demais: areasSomadas.demais,
+      controladoria: controladoriaTotal,
+      estrutura,
+      socios: outros,
+    }),
   }
 }
 
@@ -150,6 +205,14 @@ export function taxaEfetivaImposto(base: BaseAno, area: AreaKey, meses: readonly
   const receita = soma(meses.map((m) => a.receita[m - 1] ?? 0))
   const imposto = soma(meses.map((m) => a.impostosNf[m - 1] ?? 0))
   return receita > 0 ? imposto / receita : 0
+}
+
+/** Comissões ÷ receita da área nos meses realizados (fração). */
+export function taxaComissao(base: BaseAno, area: AreaKey): number {
+  const a = base.areas[area]
+  const realizado = (serie: readonly number[]) => soma(serie.filter((_, i) => !base.projetado[i]))
+  const receita = realizado(a.receita)
+  return receita > 0 ? realizado(a.comissoes) / receita : 0
 }
 
 /** Taxa efetiva do escritório (todas as áreas) nos meses realizados. */
@@ -225,7 +288,7 @@ export function mePorAreaPlanejamento(
 
 /**
  * Projeta os meses depois de `ultimoMesFechado`: receita = ME do mês; imposto = taxa efetiva
- * da área no ano; pessoas, demais, Controladoria, estrutura e outros repetem o último mês fechado.
+ * da área no ano; comissões, pessoas, demais, Controladoria, estrutura e outros repetem o último mês fechado.
  */
 export function projetarAno(
   base: BaseAno,
@@ -245,34 +308,52 @@ export function projetarAno(
       receita,
       impostos: a.impostos.map((v, i) => (i + 1 > ultimoMesFechado ? receita[i] * taxa : v)),
       impostosNf: a.impostosNf.map((v, i) => (i + 1 > ultimoMesFechado ? receita[i] * taxa : v)),
+      comissoes: repete(a.comissoes),
       pessoas: repete(a.pessoas),
       demais: repete(a.demais),
       controladoria: repete(a.controladoria),
       reclassificado: a.reclassificado,
     }
   }
+  const controladoriaTotal = repete(base.controladoriaTotal)
+  const estrutura = repete(base.estrutura)
+  const outros = repete(base.outros)
+  const comissoesSemArea = repete(base.comissoesSemArea)
+  const areasSomadas = somarSeries(areas)
   return {
     ...base,
     areas,
     semArea: base.semArea.map((v, i) => (i + 1 > ultimoMesFechado ? 0 : v)),
-    controladoriaTotal: repete(base.controladoriaTotal),
-    estrutura: repete(base.estrutura),
-    outros: repete(base.outros),
+    controladoriaTotal,
+    estrutura,
+    outros,
+    comissoesSemArea,
     projetado: base.projetado.map((p, i) => p || i + 1 > ultimoMesFechado),
+    caixa: projetarCaixa(base.caixa, ultimoMesFechado, areasSomadas.receita, {
+      comissoes: areasSomadas.comissoes.map((v, i) => v + comissoesSemArea[i]),
+      pessoas: areasSomadas.pessoas,
+      demais: areasSomadas.demais,
+      controladoria: controladoriaTotal,
+      estrutura,
+      socios: outros,
+    }),
   }
 }
 
 export function margemArea(a: BaseArea): number[] {
-  return a.receita.map((r, i) => r - a.impostos[i] - a.pessoas[i] - a.demais[i] - a.controladoria[i])
+  return a.receita.map((r, i) => r - a.impostos[i] - a.comissoes[i] - a.pessoas[i] - a.demais[i] - a.controladoria[i])
 }
 
 export type TotaisArea = {
   receita: number
   impostos: number
+  comissoes: number
+  /** Receita − impostos − comissões: base do % da margem, como no DL 2027. */
   liquida: number
   pessoas: number
   demais: number
-  opex: number
+  /** Pessoas + demais (despesas operacionais da área). */
+  operacionais: number
   controladoria: number
   margem: number
   margemPct: number | null
@@ -285,30 +366,38 @@ export function totaisArea(a: BaseArea, meses: readonly number[] = [1, 2, 3, 4, 
   const pessoas = s(a.pessoas)
   const demais = s(a.demais)
   const controladoria = s(a.controladoria)
-  const margem = receita - impostos - pessoas - demais - controladoria
+  const comissoes = s(a.comissoes)
+  const liquida = receita - impostos - comissoes
+  const margem = liquida - pessoas - demais - controladoria
   return {
     receita,
     impostos,
-    liquida: receita - impostos,
+    comissoes,
+    liquida,
     pessoas,
     demais,
-    opex: pessoas + demais,
+    operacionais: pessoas + demais,
     controladoria,
     margem,
     // Igual ao DL: margem ÷ receita líquida.
-    margemPct: receita - impostos > 0 ? (margem / (receita - impostos)) * 100 : null,
+    margemPct: liquida > 0 ? (margem / liquida) * 100 : null,
   }
 }
 
 /** Soma de várias áreas (ex.: escritório). */
 export function somarAreas(base: BaseAno, keys: readonly AreaKey[] = AREA_KEYS): BaseArea {
+  return somarSeries(base.areas, keys)
+}
+
+function somarSeries(areas: Record<AreaKey, BaseArea>, keys: readonly AreaKey[] = AREA_KEYS): BaseArea {
   const out = baseAreaVazia()
   for (const k of keys) {
-    const a = base.areas[k]
+    const a = areas[k]
     for (let i = 0; i < 12; i++) {
       out.receita[i] += a.receita[i]
       out.impostos[i] += a.impostos[i]
       out.impostosNf[i] += a.impostosNf[i]
+      out.comissoes[i] += a.comissoes[i]
       out.pessoas[i] += a.pessoas[i]
       out.demais[i] += a.demais[i]
       out.controladoria[i] += a.controladoria[i]
@@ -318,8 +407,11 @@ export function somarAreas(base: BaseAno, keys: readonly AreaKey[] = AREA_KEYS):
   return out
 }
 
-/** Controladoria que não foi rateada para nenhuma área (rateio < 100%). */
-export function controladoriaNaoRateada(base: BaseAno): number[] {
-  const rateada = somarAreas(base).controladoria
-  return base.controladoriaTotal.map((v, i) => Math.max(0, v - rateada[i]))
+/** Headcount mais recente de 2026 (até o último mês fechado) por área. */
+export function headcountAtual(rows: readonly PlanPessoasRow[] | undefined, area: string, ultimoMesFechado: number): number | null {
+  for (let m = ultimoMesFechado; m >= 1; m--) {
+    const v = (rows ?? []).filter((r) => r.area_key === area && r.mes === m && r.headcount != null)
+    if (v.length) return soma(v.map((r) => r.headcount ?? 0))
+  }
+  return null
 }
